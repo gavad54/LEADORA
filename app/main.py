@@ -1911,6 +1911,13 @@ def owner_center_update_revenue(engine_key:str,body:dict,user=Depends(user_from_
         row=c.execute("SELECT * FROM owner_center_revenue_engines WHERE tenant_id=? AND engine_key=?",(user["tenant_id"],engine_key)).fetchone()
     return {"revenue_engine":dict(row)}
 
+@app.get("/api/ai-command-center/findings")
+def owner_center_ai_findings(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        rows=c.execute("SELECT * FROM owner_center_ai_findings WHERE tenant_id=? ORDER BY id DESC LIMIT 100",(user["tenant_id"],)).fetchall()
+    return {"findings":[dict(x) for x in rows]}
+
 @app.post("/api/ai-command-center/analyze")
 def owner_center_ai_analyze(user=Depends(user_from_header)):
     _owner_center_require(user)
