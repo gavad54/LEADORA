@@ -1939,3 +1939,8 @@ def owner_center_audit(user=Depends(user_from_header)):
     with db() as c:
         rows=c.execute("SELECT * FROM owner_center_audit WHERE tenant_id=? ORDER BY id DESC LIMIT 200",(user["tenant_id"],)).fetchall()
     return {"events":[dict(x) for x in rows]}
+
+
+@app.get("/owner-center")
+def owner_center_page():
+    return FileResponse(ROOT / "static" / "owner-center.html")
