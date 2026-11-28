@@ -98,6 +98,10 @@ def test_ai_analysis_records_dependency_findings_without_production_changes(owne
     assert payload["analyzed"] is True
     assert payload["findings_created"] == 1
     assert payload["autonomous_production_changes"] is False
+    history = client.get("/api/ai-command-center/findings")
+    assert history.status_code == 200
+    assert len(history.json()["findings"]) == 1
+    assert history.json()["findings"][0]["target_key"] == "dependent-module"
 
 
 def test_owner_dashboard_route_is_served(owner_client):
