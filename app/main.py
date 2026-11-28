@@ -1752,3 +1752,190 @@ install_procurement(app, db, user_from_header, ROOT)
 # Additive tenant-isolated commercial licensing, support desk, and cross-module workflow queue.
 from app.commercial_ops import create_router as create_commercial_ops_router
 app.include_router(create_commercial_ops_router(db, user_from_header))
+
+
+# Independent owner registry and AI command-center extension (additive; tenant-scoped).
+OWNER_CENTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS owner_center_modules(
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ module_key TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+ category TEXT NOT NULL DEFAULT 'general', version TEXT NOT NULL DEFAULT '1.0.0',
+ status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','validating','enabled','suspended','deprecated')),
+ manifest_json TEXT NOT NULL DEFAULT '{}', dependencies_json TEXT NOT NULL DEFAULT '[]',
+ created_by INTEGER NOT NULL, approved_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(tenant_id,module_key)
+);
+CREATE TABLE IF NOT EXISTS owner_center_revenue_engines(
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+ engine_key TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+ revenue_model TEXT NOT NULL, pricing_unit TEXT NOT NULL, pricing_json TEXT NOT NULL DEFAULT '{}',
+ billing_period TEXT NOT NULL DEFAULT 'one_time', currency TEXT NOT NULL DEFAULT 'IRR',
+ status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','validating','enabled','suspended','deprecated')),
+ linked_modules_json TEXT NOT NULL DEFAULT '[]', created_by INTEGER NOT NULL, approved_by INTEGER,
+ created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(tenant_id,engine_key)
+);
+CREATE TABLE IF NOT EXISTS owner_center_audit(
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, actor_id INTEGER NOT NULL,
+ action TEXT NOT NULL, target_type TEXT NOT NULL, target_key TEXT NOT NULL,
+ before_json TEXT, after_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS owner_center_ai_findings(
+ id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, severity TEXT NOT NULL,
+ category TEXT NOT NULL, target_type TEXT NOT NULL, target_key TEXT NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '{}', root_cause TEXT NOT NULL, proposed_fix TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'detected' CHECK(status IN ('detected','triaged','approved','testing','resolved','rejected')),
+ created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+"""
+with db() as _owner_conn:
+    _owner_conn.executescript(OWNER_CENTER_SCHEMA)
+
+def _owner_center_allowed(user):
+    allowed = {part.strip() for part in os.getenv("LEADORA_OWNER_USER_IDS", "").split(",") if part.strip()}
+    if str(user.get("id")) in allowed:
+        return True
+    try:
+        with db() as c:
+            row = c.execute("SELECT user_id FROM finance_platform_owner WHERE singleton=1").fetchone()
+        return bool(row and str(row["user_id"]) == str(user.get("id")))
+    except sqlite3.OperationalError:
+        return False
+
+def _owner_center_require(user):
+    if not _owner_center_allowed(user):
+        raise HTTPException(403, "این بخش فقط برای مالک تأییدشده محصول فعال است.")
+
+@app.get("/api/owner-center/profile")
+def owner_center_profile(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    return {"product":"LEADORA","owner_user_id":user["id"],"tenant_id":user["tenant_id"],
+            "capabilities":["modules.manage","revenue.manage","ai.review","audit.read"]}
+
+@app.get("/api/owner-center/modules")
+def owner_center_modules(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        rows=c.execute("SELECT * FROM owner_center_modules WHERE tenant_id=? ORDER BY id DESC",(user["tenant_id"],)).fetchall()
+    return {"modules":[dict(x) for x in rows]}
+
+class OwnerModuleIn(BaseModel):
+    module_key: str = Field(min_length=3,max_length=64,pattern="^[a-z][a-z0-9-]+$")
+    name: str = Field(min_length=1,max_length=120)
+    description: str = Field(default="",max_length=1000)
+    category: str = Field(default="general",max_length=60)
+    version: str = Field(default="1.0.0",max_length=30)
+    manifest: dict = Field(default_factory=dict)
+    dependencies: list[str] = Field(default_factory=list,max_length=50)
+
+@app.post("/api/owner-center/modules")
+def owner_center_create_module(body: OwnerModuleIn,user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        try:
+            cur=c.execute("""INSERT INTO owner_center_modules(tenant_id,module_key,name,description,category,version,manifest_json,dependencies_json,created_by)
+              VALUES(?,?,?,?,?,?,?,?,?)""",(user["tenant_id"],body.module_key,body.name.strip(),body.description,body.category,body.version,
+              json.dumps(body.manifest,ensure_ascii=False),json.dumps(body.dependencies,ensure_ascii=False),user["id"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409,"شناسه ماژول قبلاً در این محصول ثبت شده است.")
+        c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
+          (user["tenant_id"],user["id"],"module.created","module",body.module_key,json.dumps(body.model_dump(),ensure_ascii=False)))
+        row=c.execute("SELECT * FROM owner_center_modules WHERE id=?",(cur.lastrowid,)).fetchone()
+    return {"module":dict(row)}
+
+@app.patch("/api/owner-center/modules/{module_key}")
+def owner_center_update_module(module_key:str,body:dict,user=Depends(user_from_header)):
+    _owner_center_require(user)
+    status=str(body.get("status",""))
+    if status not in ("validating","enabled","suspended","deprecated"):
+        raise HTTPException(422,"وضعیت نامعتبر است.")
+    if status=="enabled" and body.get("owner_approved") is not True:
+        raise HTTPException(409,"فعال‌سازی نیازمند تأیید صریح مالک است.")
+    with db() as c:
+        cur=c.execute("UPDATE owner_center_modules SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND module_key=?",
+          (status,status,user["id"],user["tenant_id"],module_key))
+        if not cur.rowcount: raise HTTPException(404,"ماژول یافت نشد.")
+        c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
+          (user["tenant_id"],user["id"],"module."+status,"module",module_key,json.dumps({"status":status},ensure_ascii=False)))
+        row=c.execute("SELECT * FROM owner_center_modules WHERE tenant_id=? AND module_key=?",(user["tenant_id"],module_key)).fetchone()
+    return {"module":dict(row)}
+
+@app.get("/api/owner-center/revenue-engines")
+def owner_center_revenue_engines(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        rows=c.execute("SELECT * FROM owner_center_revenue_engines WHERE tenant_id=? ORDER BY id DESC",(user["tenant_id"],)).fetchall()
+    return {"revenue_engines":[dict(x) for x in rows]}
+
+class OwnerRevenueIn(BaseModel):
+    engine_key: str = Field(min_length=3,max_length=64,pattern="^[a-z][a-z0-9-]+$")
+    name: str = Field(min_length=1,max_length=120)
+    description: str = Field(default="",max_length=1000)
+    revenue_model: str = Field(min_length=1,max_length=80)
+    pricing_unit: str = Field(min_length=1,max_length=40)
+    pricing: dict = Field(default_factory=dict)
+    billing_period: str = Field(default="one_time",max_length=30)
+    currency: str = Field(default="IRR",min_length=3,max_length=3)
+    linked_modules: list[str] = Field(default_factory=list,max_length=50)
+
+@app.post("/api/owner-center/revenue-engines")
+def owner_center_create_revenue(body:OwnerRevenueIn,user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        for key in body.linked_modules:
+            if not c.execute("SELECT 1 FROM owner_center_modules WHERE tenant_id=? AND module_key=?",(user["tenant_id"],key)).fetchone():
+                raise HTTPException(422,"ماژول مرتبط ثبت نشده است: "+key)
+        try:
+            cur=c.execute("""INSERT INTO owner_center_revenue_engines(tenant_id,engine_key,name,description,revenue_model,pricing_unit,pricing_json,billing_period,currency,linked_modules_json,created_by)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(user["tenant_id"],body.engine_key,body.name.strip(),body.description,body.revenue_model,body.pricing_unit,
+              json.dumps(body.pricing,ensure_ascii=False),body.billing_period,body.currency,json.dumps(body.linked_modules,ensure_ascii=False),user["id"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409,"شناسه موتور درآمدی قبلاً ثبت شده است.")
+        c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
+          (user["tenant_id"],user["id"],"revenue.created","revenue_engine",body.engine_key,json.dumps(body.model_dump(),ensure_ascii=False)))
+        row=c.execute("SELECT * FROM owner_center_revenue_engines WHERE id=?",(cur.lastrowid,)).fetchone()
+    return {"revenue_engine":dict(row)}
+
+@app.patch("/api/owner-center/revenue-engines/{engine_key}")
+def owner_center_update_revenue(engine_key:str,body:dict,user=Depends(user_from_header)):
+    _owner_center_require(user)
+    status=str(body.get("status",""))
+    if status not in ("validating","enabled","suspended","deprecated"): raise HTTPException(422,"وضعیت نامعتبر است.")
+    if status=="enabled" and body.get("owner_approved") is not True: raise HTTPException(409,"فعال‌سازی نیازمند تأیید صریح مالک است.")
+    with db() as c:
+        cur=c.execute("UPDATE owner_center_revenue_engines SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND engine_key=?",
+          (status,status,user["id"],user["tenant_id"],engine_key))
+        if not cur.rowcount: raise HTTPException(404,"موتور درآمدی یافت نشد.")
+        c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
+          (user["tenant_id"],user["id"],"revenue."+status,"revenue_engine",engine_key,json.dumps({"status":status},ensure_ascii=False)))
+        row=c.execute("SELECT * FROM owner_center_revenue_engines WHERE tenant_id=? AND engine_key=?",(user["tenant_id"],engine_key)).fetchone()
+    return {"revenue_engine":dict(row)}
+
+@app.post("/api/ai-command-center/analyze")
+def owner_center_ai_analyze(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    tid=user["tenant_id"]; findings=[]
+    with db() as c:
+        modules=c.execute("SELECT module_key,status,dependencies_json FROM owner_center_modules WHERE tenant_id=?",(tid,)).fetchall()
+        engines=c.execute("SELECT engine_key,status,linked_modules_json FROM owner_center_revenue_engines WHERE tenant_id=?",(tid,)).fetchall()
+        keys={x["module_key"] for x in modules}
+        for m in modules:
+            for dep in json.loads(m["dependencies_json"] or "[]"):
+                if dep not in keys: findings.append(("medium","dependency","module",m["module_key"],{"dependency":dep},"وابستگی ثبت‌شده وجود ندارد: "+dep,"ابتدا ماژول وابسته را ثبت یا manifest را اصلاح کنید."))
+        for e in engines:
+            for dep in json.loads(e["linked_modules_json"] or "[]"):
+                if dep not in keys: findings.append(("high","revenue_dependency","revenue_engine",e["engine_key"],{"module":dep},"ماژول مرتبط وجود ندارد: "+dep,"ارتباط را اصلاح کنید و موتور را فعال نکنید."))
+        for f in findings:
+            c.execute("INSERT INTO owner_center_ai_findings(tenant_id,severity,category,target_type,target_key,evidence_json,root_cause,proposed_fix) VALUES(?,?,?,?,?,?,?,?)",
+              (tid,f[0],f[1],f[2],f[3],json.dumps(f[4],ensure_ascii=False),f[5],f[6]))
+        c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
+          (tid,user["id"],"ai.dependency_analysis","system","module-registry",json.dumps({"findings":len(findings)})))
+    return {"analyzed":True,"findings_created":len(findings),"findings":[{"severity":f[0],"category":f[1],"target":f[3],"root_cause":f[5],"proposed_fix":f[6]} for f in findings],
+            "autonomous_production_changes":False}
+
+@app.get("/api/owner-center/audit")
+def owner_center_audit(user=Depends(user_from_header)):
+    _owner_center_require(user)
+    with db() as c:
+        rows=c.execute("SELECT * FROM owner_center_audit WHERE tenant_id=? ORDER BY id DESC LIMIT 200",(user["tenant_id"],)).fetchall()
+    return {"events":[dict(x) for x in rows]}
