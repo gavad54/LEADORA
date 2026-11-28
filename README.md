@@ -66,7 +66,7 @@
 
 ## مرکز مدیریت مالک و فرماندهی توسعه‌پذیر
 - صفحه مالک: `/owner-center`.
-- APIها: `/api/owner-center/profile`, `/api/owner-center/modules`, `/api/owner-center/revenue-engines`, `/api/owner-center/audit` و `/api/ai-command-center/analyze`.
+- APIها: `/api/owner-center/profile`, `/api/owner-center/modules`, `/api/owner-center/revenue-engines`, `/api/owner-center/audit`، `/api/ai-command-center/analyze` و `/api/ai-command-center/findings`.
 - دسترسی فقط برای شناسه‌های موجود در `LEADORA_OWNER_USER_IDS` یا مالک ثبت‌شده در `finance_platform_owner` مجاز است.
 - هر ماژول و موتور درآمدی به‌صورت draft ایجاد می‌شود؛ فعال‌سازی به تأیید صریح مالک نیاز دارد.
 - داده‌ها tenant-scoped هستند و تغییرات در ممیزی ثبت می‌شوند. تحلیل AI فعلی وابستگی‌های ثبت‌شده را بررسی می‌کند و اقدام تولیدی خودکار انجام نمی‌دهد.
