@@ -110,3 +110,58 @@ def test_owner_dashboard_route_is_served(owner_client):
     assert response.status_code == 200
     assert 'id="setModuleStatus"' in response.text
     assert 'id="setEngineStatus"' in response.text
+
+def test_owner_audit_is_tenant_scoped_and_records_revenue_lifecycle(owner_client):
+    client, main, _ = owner_client
+    module = client.post("/api/owner-center/modules", json={
+        "module_key": "sales-insights",
+        "name": "تحلیل فروش",
+        "description": "گزارش‌های فروش",
+        "dependencies": []
+    })
+    assert module.status_code == 200
+
+    engine = client.post("/api/owner-center/revenue-engines", json={
+        "engine_key": "annual-insights",
+        "name": "اشتراک تحلیل سالانه",
+        "revenue_model": "subscription",
+        "pricing_unit": "year",
+        "linked_modules": ["sales-insights"]
+    })
+    assert engine.status_code == 200
+    assert engine.json()["revenue_engine"]["status"] == "draft"
+
+    events = client.get("/api/owner-center/audit")
+    assert events.status_code == 200
+    actions = [event["action"] for event in events.json()["events"]]
+    assert "module.created" in actions
+    assert "revenue.created" in actions
+
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    other_tenant_events = client.get("/api/owner-center/audit")
+    assert other_tenant_events.status_code == 200
+    assert other_tenant_events.json()["events"] == []
+
+
+def test_module_status_change_is_audited_and_missing_module_is_not_created(owner_client):
+    client, _, _ = owner_client
+    missing = client.patch("/api/owner-center/modules/not-present", json={
+        "status": "suspended"
+    })
+    assert missing.status_code == 404
+
+    created = client.post("/api/owner-center/modules", json={
+        "module_key": "audit-target",
+        "name": "هدف ممیزی",
+        "dependencies": []
+    })
+    assert created.status_code == 200
+    changed = client.patch("/api/owner-center/modules/audit-target", json={
+        "status": "suspended"
+    })
+    assert changed.status_code == 200
+    assert changed.json()["module"]["status"] == "suspended"
+
+    events = client.get("/api/owner-center/audit").json()["events"]
+    assert any(event["action"] == "module.suspended" and event["target_key"] == "audit-target" for event in events)
+
