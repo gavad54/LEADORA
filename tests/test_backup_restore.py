@@ -5,6 +5,7 @@ from cryptography.fernet import Fernet
 
 from app.backup_restore import (
     create_encrypted_backup,
+    encrypt_backup_payload,
     restore_encrypted_backup,
     verify_encrypted_backup,
 )
@@ -53,3 +54,11 @@ def test_backup_rejects_wrong_key_and_never_overwrites_restore_target(tmp_path):
     with pytest.raises(FileExistsError):
         restore_encrypted_backup(backup, target, key)
     assert target.read_bytes() == b"keep-existing-data"
+
+
+def test_tenant_snapshot_payload_is_authenticated_encrypted():
+    key = Fernet.generate_key()
+    payload = b'{"tenant_id": 7, "records": ["private"]}'
+    encrypted = encrypt_backup_payload(payload, key)
+    assert payload not in encrypted
+    assert Fernet(key).decrypt(encrypted) == payload
