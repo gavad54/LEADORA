@@ -13,6 +13,20 @@
 
 داده‌های SQLite و نسخه‌های پشتیبان در volume پایدار `leadora_data` روی مسیر `/data` قرار می‌گیرند. از volume به‌صورت دوره‌ای نسخه خارج از سرور نیز تهیه کنید؛ snapshot داخل همان volume به‌تنهایی نسخه پشتیبان خارج از سرور محسوب نمی‌شود.
 
+## پشتیبان رمزگذاری‌شده و بازیابی آزمایشی
+
+ابزار جدید `app.backup_restore` از SQLite Online Backup API استفاده می‌کند تا نسخه‌ای سازگار از پایگاه داده بسازد، آن را با Fernet رمزگذاری کند و هنگام بازیابی، فایل پایگاه دادهٔ موجود را هرگز بازنویسی نکند.
+
+1. یک کلید مستقل بسازید: `python -m app.backup_restore keygen`.
+2. کلید را فقط در Secret Manager میزبان با نام `LEADORA_BACKUP_KEY` ذخیره کنید؛ کلید را در Git، فایل تنظیمات عمومی یا چت قرار ندهید. از دست رفتن کلید یعنی بازیابی نسخه رمزگذاری‌شده ممکن نیست.
+3. مسیر دیتابیس باید روی volume پایدار باشد؛ برای نمونه `LEADORA_DB=/data/leadora.db`.
+4. نسخه رمزگذاری‌شده را بسازید: `LEADORA_BACKUP_KEY=... python -m app.backup_restore backup --database /data/leadora.db --output /data/backups/leadora.sqlite.enc`.
+5. پیش از اتکا به نسخه، آن را بررسی کنید: `LEADORA_BACKUP_KEY=... python -m app.backup_restore verify --backup /data/backups/leadora.sqlite.enc`.
+6. بازیابی را ابتدا به یک مسیر جدید و جدا از پایگاه داده زنده انجام دهید: `LEADORA_BACKUP_KEY=... python -m app.backup_restore restore --backup /data/backups/leadora.sqlite.enc --target /data/restore-check/leadora-restored.sqlite`.
+7. فایل بازیابی‌شده باید جداگانه بررسی و آزمون شود؛ این ابزار عمداً پایگاه داده زنده را جایگزین نمی‌کند.
+
+برای نگهداری خارج از سرور، فایل `.enc` را پس از تولید به فضای ذخیره‌سازی مستقل و مجاز منتقل کنید. قرار دادن نسخه در همان Volume، پشتیبان خارج از سرور نیست. آزمون CI بازیابی به مسیر موقت، جایگزین آزمون بازیابی نسخه واقعی از Volume تولیدی نیست.
+
 ## مشتری‌یابی زمان‌بندی‌شده
 - در پنل «بانک جامع سرنخ‌ها»، مختصات مرکز محدوده موردنظر، شعاع، دسته و فاصله اجرای مجدد را وارد کنید.
 - گزینه فعال‌سازی را انتخاب و تنظیمات را ذخیره کنید.
