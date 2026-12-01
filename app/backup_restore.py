@@ -18,6 +18,12 @@ def _fernet(key: bytes | str) -> Fernet:
         raise ValueError("LEADORA_BACKUP_KEY must be a valid Fernet key") from exc
 
 
+def encrypt_backup_payload(payload: bytes, key: bytes | str) -> bytes:
+    if not isinstance(payload, (bytes, bytearray)):
+        raise ValueError("backup payload must be bytes")
+    return _fernet(key).encrypt(bytes(payload))
+
+
 def _integrity_check(database_path: Path) -> None:
     try:
         with sqlite3.connect(str(database_path), timeout=10) as connection:
@@ -66,7 +72,7 @@ def create_encrypted_backup(database_path: str | Path, backup_path: str | Path, 
         with sqlite3.connect(str(source_path), timeout=30) as source, sqlite3.connect(str(snapshot_path), timeout=30) as snapshot:
             source.backup(snapshot)
         _integrity_check(snapshot_path)
-        encrypted = _fernet(key).encrypt(snapshot_path.read_bytes())
+        encrypted = encrypt_backup_payload(snapshot_path.read_bytes(), key)
         descriptor = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb") as output:
             output.write(encrypted)
