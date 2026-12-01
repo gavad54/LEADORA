@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 import csv, io, json
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, AliasChoices
+from .backup_restore import encrypt_backup_payload
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = os.getenv("LEADORA_DB", str(ROOT.parent / "data" / "leadora.db"))
@@ -1158,18 +1159,24 @@ def full_tenant_backup(user=Depends(user_from_header)):
 
 @app.post("/api/backup/snapshot")
 def create_backup_snapshot(user=Depends(user_from_header)):
+    key=os.getenv("LEADORA_BACKUP_KEY")
+    if not key:
+        raise HTTPException(503,"کلید رمزگذاری پشتیبان تنظیم نشده است؛ ذخیره نسخه خام غیرفعال است.")
     backup_dir=Path(os.getenv("LEADORA_BACKUP_DIR",str(ROOT.parent/"backups")))
     try:
         backup_dir.mkdir(parents=True,exist_ok=True)
         stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        target=backup_dir/f"leadora-tenant-{user['tenant_id']}-{stamp}.json"
+        target=backup_dir/f"leadora-tenant-{user['tenant_id']}-{stamp}.json.enc"
         raw=json.dumps(_tenant_backup_payload(user["tenant_id"]),ensure_ascii=False,indent=2).encode("utf-8")
+        encrypted=encrypt_backup_payload(raw,key)
         # Exclusive creation avoids overwriting a previous backup if two requests arrive in the same second.
-        with target.open("xb") as handle: handle.write(raw)
+        with target.open("xb") as handle: handle.write(encrypted)
         with db() as conn: conn.execute("INSERT INTO audit_log(tenant_id,action) VALUES(?,?)",(user["tenant_id"],"backup.snapshot.created"))
-        return {"status":"created","filename":target.name,"bytes":len(raw),"message":"نسخه پشتیبان روی دیسک سرور ذخیره شد."}
+        return {"status":"created","filename":target.name,"bytes":len(encrypted),"encrypted":True,"message":"نسخه پشتیبان رمزگذاری‌شده روی دیسک سرور ذخیره شد."}
+    except ValueError:
+        raise HTTPException(503,"کلید رمزگذاری پشتیبان معتبر نیست.")
     except OSError:
-        raise HTTPException(500,"ذخیره نسخه پشتیبان روی دیسک سرور ناموفق بود؛ فضای دیسک و مجوز پوشه را بررسی کنید.")
+        raise HTTPException(500,"ذخیره نسخه پشتیبان رمزگذاری‌شده روی دیسک سرور ناموفق بود؛ فضای دیسک و مجوز پوشه را بررسی کنید.")
 
 @app.get("/api/storage/status")
 def storage_status(user=Depends(user_from_header)):
