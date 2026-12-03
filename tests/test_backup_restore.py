@@ -62,3 +62,20 @@ def test_tenant_snapshot_payload_is_authenticated_encrypted():
     encrypted = encrypt_backup_payload(payload, key)
     assert payload not in encrypted
     assert Fernet(key).decrypt(encrypted) == payload
+
+
+def test_restore_rejects_tampered_backup_without_creating_target(tmp_path):
+    source = tmp_path / "source.sqlite"
+    backup = tmp_path / "backup.enc"
+    target = tmp_path / "restored.sqlite"
+    key = Fernet.generate_key()
+    make_database(source)
+    create_encrypted_backup(source, backup, key)
+
+    damaged = bytearray(backup.read_bytes())
+    damaged[-1] ^= 0x01
+    backup.write_bytes(damaged)
+
+    with pytest.raises(ValueError, match="backup authentication failed"):
+        restore_encrypted_backup(backup, target, key)
+    assert not target.exists()
