@@ -69,3 +69,16 @@ LEADORA_BACKUP_KEY=... python -m app.backup_restore restore-json --backup /data/
 ```
 
 verify-json فقط اصالت رمزنگاری و ساختار tenant/table را بررسی می‌کند. restore-json داده رمزگشایی‌شده را فقط در یک فایل جدید و غیرموجود در مسیر staging می‌نویسد؛ فایل موجود را بازنویسی نمی‌کند و هیچ دیتابیس زنده‌ای را تغییر نمی‌دهد. قبل از استفاده، مقصد را در یک مسیر staging ایزوله انتخاب کنید. این فرمان به‌تنهایی به معنی بازیابی کامل دیتابیس یا اثبات off-site backup نیست.
+
+
+## هویت مالک با عضویت tenant-scoped
+
+دسترسی مرکز مالک فقط از جدول owner_center_memberships با ترکیب product_key + tenant_id + user_id و وضعیت active صادر می‌شود. متغیر سراسری LEADORA_OWNER_USER_IDS و رکورد singleton مالی دیگر مجوز دسترسی ایجاد نمی‌کنند.
+
+پس از اجرای مهاجرت نسخه‌دار، عضویت مالک را فقط برای tenant و user ID تأییدشده ایجاد کنید:
+
+```bash
+python -m app.manage_owner --tenant-id 1 --user-id 9001 --role owner --status active
+```
+
+این دستور یک عملیات مدیریتی محلی است؛ شناسه tenant و user را از سامانه هویت معتبر بررسی کنید. برای تعلیق دسترسی، status را suspended قرار دهید. عضویت یک tenant هیچ دسترسی به tenant دیگر نمی‌دهد.
