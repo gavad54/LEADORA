@@ -1,0 +1,207 @@
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def owner_client(tmp_path, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "leadora-owner-test.db"))
+    main.init_db()
+    with main.db() as conn:
+        conn.execute("INSERT INTO tenants(id,name,industry) VALUES(1,'Tenant One','general')")
+        conn.execute("INSERT INTO tenants(id,name,industry) VALUES(2,'Tenant Two','general')")
+    from app.owner_center_migration import apply_owner_center_migration
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        apply_owner_center_migration(conn)
+        set_owner_membership(conn, 1, 9001, "owner", "active")
+    user = {"id": 9001, "tenant_id": 1}
+    main.app.dependency_overrides[main.user_from_header] = lambda: user
+    client = TestClient(main.app)
+    yield client, main, user
+    main.app.dependency_overrides.clear()
+
+
+def test_owner_profile_requires_product_tenant_membership(owner_client, monkeypatch):
+    client, main, user = owner_client
+    response = client.get("/api/owner-center/profile")
+    assert response.status_code == 200
+    assert response.json()["product"] == "LEADORA"
+    assert response.json()["tenant_id"] == 1
+
+    monkeypatch.setenv("LEADORA_OWNER_USER_IDS", "9002")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9002, "tenant_id": 1}
+    globally_allowlisted = client.get("/api/owner-center/profile")
+    assert globally_allowlisted.status_code == 403
+
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    wrong_tenant = client.get("/api/owner-center/profile")
+    assert wrong_tenant.status_code == 403
+
+
+def test_suspended_owner_membership_is_denied(owner_client):
+    client, main, _ = owner_client
+    with main.db() as conn:
+        conn.execute(
+            "UPDATE owner_center_memberships SET status='suspended' WHERE tenant_id=1 AND user_id=9001"
+        )
+    denied = client.get("/api/owner-center/profile")
+    assert denied.status_code == 403
+
+
+def test_module_is_draft_and_activation_requires_explicit_approval(owner_client):
+    client, _, _ = owner_client
+    created = client.post("/api/owner-center/modules", json={
+        "module_key": "reports-center",
+        "name": "مرکز گزارش",
+        "description": "گزارش‌های عملیاتی",
+        "category": "analytics",
+        "dependencies": []
+    })
+    assert created.status_code == 200
+    assert created.json()["module"]["status"] == "draft"
+
+    denied = client.patch("/api/owner-center/modules/reports-center", json={"status": "enabled"})
+    assert denied.status_code == 409
+
+    approved = client.patch("/api/owner-center/modules/reports-center", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert approved.status_code == 200
+    assert approved.json()["module"]["status"] == "enabled"
+
+
+def test_revenue_engine_rejects_missing_module_link(owner_client):
+    client, _, _ = owner_client
+    response = client.post("/api/owner-center/revenue-engines", json={
+        "engine_key": "annual-support",
+        "name": "پشتیبانی سالانه",
+        "revenue_model": "subscription",
+        "pricing_unit": "year",
+        "linked_modules": ["missing-module"]
+    })
+    assert response.status_code == 422
+
+
+def test_owner_data_is_tenant_scoped(owner_client):
+    client, main, user = owner_client
+    created = client.post("/api/owner-center/modules", json={
+        "module_key": "tenant-report",
+        "name": "گزارش مستأجر اول",
+        "description": "آزمون جداسازی",
+        "dependencies": []
+    })
+    assert created.status_code == 200
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 2, 9001, "owner", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    other_tenant = client.get("/api/owner-center/modules")
+    assert other_tenant.status_code == 200
+    assert other_tenant.json()["modules"] == []
+
+
+def test_ai_analysis_records_dependency_findings_without_production_changes(owner_client):
+    client, _, _ = owner_client
+    created = client.post("/api/owner-center/modules", json={
+        "module_key": "dependent-module",
+        "name": "ماژول وابسته",
+        "description": "برای آزمون تحلیل وابستگی",
+        "dependencies": ["missing-module"]
+    })
+    assert created.status_code == 200
+    result = client.post("/api/ai-command-center/analyze", json={})
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["analyzed"] is True
+    assert payload["findings_created"] == 1
+    assert payload["autonomous_production_changes"] is False
+    history = client.get("/api/ai-command-center/findings")
+    assert history.status_code == 200
+    assert len(history.json()["findings"]) == 1
+    assert history.json()["findings"][0]["target_key"] == "dependent-module"
+
+
+def test_owner_dashboard_route_is_served(owner_client):
+    client, _, _ = owner_client
+    response = client.get("/owner-center")
+    assert response.status_code == 200
+    assert 'id="setModuleStatus"' in response.text
+    assert 'id="setEngineStatus"' in response.text
+
+def test_owner_audit_is_tenant_scoped_and_records_revenue_lifecycle(owner_client):
+    client, main, _ = owner_client
+    module = client.post("/api/owner-center/modules", json={
+        "module_key": "sales-insights",
+        "name": "تحلیل فروش",
+        "description": "گزارش‌های فروش",
+        "dependencies": []
+    })
+    assert module.status_code == 200
+
+    engine = client.post("/api/owner-center/revenue-engines", json={
+        "engine_key": "annual-insights",
+        "name": "اشتراک تحلیل سالانه",
+        "revenue_model": "subscription",
+        "pricing_unit": "year",
+        "linked_modules": ["sales-insights"]
+    })
+    assert engine.status_code == 200
+    assert engine.json()["revenue_engine"]["status"] == "draft"
+
+    events = client.get("/api/owner-center/audit")
+    assert events.status_code == 200
+    actions = [event["action"] for event in events.json()["events"]]
+    assert "module.created" in actions
+    assert "revenue.created" in actions
+
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 2, 9001, "owner", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    other_tenant_events = client.get("/api/owner-center/audit")
+    assert other_tenant_events.status_code == 200
+    assert other_tenant_events.json()["events"] == []
+
+
+def test_module_status_change_is_audited_and_missing_module_is_not_created(owner_client):
+    client, _, _ = owner_client
+    missing = client.patch("/api/owner-center/modules/not-present", json={
+        "status": "suspended"
+    })
+    assert missing.status_code == 404
+
+    created = client.post("/api/owner-center/modules", json={
+        "module_key": "audit-target",
+        "name": "هدف ممیزی",
+        "dependencies": []
+    })
+    assert created.status_code == 200
+    changed = client.patch("/api/owner-center/modules/audit-target", json={
+        "status": "suspended"
+    })
+    assert changed.status_code == 200
+    assert changed.json()["module"]["status"] == "suspended"
+
+    events = client.get("/api/owner-center/audit").json()["events"]
+    assert any(event["action"] == "module.suspended" and event["target_key"] == "audit-target" for event in events)
+
+
+
+def test_owner_center_schema_requires_explicit_versioned_migration(tmp_path, monkeypatch):
+    from app import main
+    from app.owner_center_migration import apply_owner_center_migration
+
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "migration-gate.db"))
+    main.init_db()
+    with main.db() as conn:
+        before = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_center_modules'").fetchone()
+        assert before is None
+        assert apply_owner_center_migration(conn) is True
+        assert apply_owner_center_migration(conn) is False
+        count = conn.execute("SELECT COUNT(*) FROM leadora_schema_migrations WHERE version='20261204_owner_center_v1'").fetchone()[0]
+        assert count == 1
+        after = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_center_modules'").fetchone()
+        assert after is not None
