@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sqlite3
 import tempfile
@@ -22,6 +23,94 @@ def encrypt_backup_payload(payload: bytes, key: bytes | str) -> bytes:
     if not isinstance(payload, (bytes, bytearray)):
         raise ValueError("backup payload must be bytes")
     return _fernet(key).encrypt(bytes(payload))
+
+
+
+TENANT_JSON_TABLE_COLUMNS = {
+    "products": {"id", "sku", "name", "price", "stock"},
+    "customers": {"id", "name", "phone"},
+    "invoices": {"id", "customer_id", "invoice_number", "issue_date", "due_date", "amount", "note", "created_at"},
+    "payments": {"id", "invoice_id", "paid_at", "amount", "method", "reference"},
+    "expenses": {"id", "title", "category", "amount", "due_date", "status", "created_at"},
+    "opportunities": {"id", "title", "customer_id", "source", "stage", "estimated_value", "expected_close_date", "last_contact_date", "lost_reason", "created_at"},
+    "campaigns": {"id", "name", "channel", "spend", "leads", "conversions", "revenue", "start_date", "end_date"},
+    "agent_actions": {"id", "agent", "severity", "title", "rationale", "recommendation", "status", "sensitive", "created_at"},
+    "prospect_leads": {"id", "osm_type", "osm_id", "name", "category", "subcategory", "phone", "website", "street", "neighbourhood", "suburb", "city", "region", "postcode", "latitude", "longitude", "address", "source", "source_url", "tags_json", "status", "first_seen_at", "last_seen_at"},
+    "prospecting_runs": {"id", "latitude", "longitude", "radius_m", "category", "result_count", "status", "error_message", "created_at"},
+    "audit_log": {"id", "action", "created_at"},
+}
+
+
+def _validated_tenant_json_payload(raw: bytes, expected_tenant_id: str | int) -> tuple[dict, dict]:
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > 25 * 1024 * 1024:
+        raise ValueError("tenant JSON backup exceeds the allowed size")
+    try:
+        payload = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("tenant JSON backup is not valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict) or payload.get("format") != "leadora-tenant-backup-v2":
+        raise ValueError("unsupported tenant JSON backup format")
+    tenant = payload.get("tenant")
+    if not isinstance(tenant, dict) or str(tenant.get("id")) != str(expected_tenant_id):
+        raise ValueError("tenant JSON backup does not match the requested tenant")
+    if not isinstance(tenant.get("name"), str) or not isinstance(tenant.get("industry"), str):
+        raise ValueError("tenant metadata is invalid")
+    tables = payload.get("tables")
+    if not isinstance(tables, dict) or not set(tables).issubset(TENANT_JSON_TABLE_COLUMNS):
+        raise ValueError("tenant JSON backup contains unknown tables")
+    counts = {}
+    for table, rows in tables.items():
+        if not isinstance(rows, list):
+            raise ValueError("tenant JSON table rows must be arrays")
+        allowed = TENANT_JSON_TABLE_COLUMNS[table]
+        seen_ids = set()
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != allowed:
+                raise ValueError("tenant JSON row schema mismatch: " + table)
+            ident = row.get("id")
+            if not isinstance(ident, int) or isinstance(ident, bool) or ident <= 0 or ident in seen_ids:
+                raise ValueError("tenant JSON row identifier is invalid: " + table)
+            seen_ids.add(ident)
+            if any(isinstance(value, (dict, list)) for value in row.values()):
+                raise ValueError("nested values are not allowed in tenant JSON rows")
+        counts[table] = len(rows)
+    return payload, counts
+
+
+def _decrypt_payload(backup_path: Path, key: bytes | str) -> bytes:
+    try:
+        encrypted = backup_path.read_bytes()
+        return _fernet(key).decrypt(encrypted)
+    except InvalidToken as exc:
+        raise ValueError("backup authentication failed: wrong key or corrupted file") from exc
+    except OSError as exc:
+        raise ValueError("backup file cannot be read") from exc
+
+
+def verify_encrypted_json_backup(backup_path: str | Path, key: bytes | str, expected_tenant_id: str | int) -> dict:
+    raw = _decrypt_payload(Path(backup_path), key)
+    payload, counts = _validated_tenant_json_payload(raw, expected_tenant_id)
+    return {"encrypted": True, "format": payload["format"], "tenant_id": str(expected_tenant_id),
+            "integrity": "ok", "table_counts": counts, "payload_bytes": len(raw)}
+
+
+def restore_encrypted_json_backup(backup_path: str | Path, target_path: str | Path, key: bytes | str,
+                                  expected_tenant_id: str | int) -> dict:
+    backup, target = Path(backup_path), Path(target_path)
+    raw = _decrypt_payload(backup, key)
+    payload, counts = _validated_tenant_json_payload(raw, expected_tenant_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return {"restored": True, "format": payload["format"], "tenant_id": str(expected_tenant_id),
+            "integrity": "ok", "table_counts": counts, "bytes": target.stat().st_size}
 
 
 def _integrity_check(database_path: Path) -> None:
@@ -131,6 +220,13 @@ def main() -> None:
     restore = sub.add_parser("restore")
     restore.add_argument("--backup", required=True)
     restore.add_argument("--target", required=True, help="new, non-existing database path; live DB is never overwritten")
+    verify_json = sub.add_parser("verify-json", help="authenticate and validate a tenant JSON snapshot without writing it")
+    verify_json.add_argument("--backup", required=True)
+    verify_json.add_argument("--tenant-id", required=True)
+    restore_json = sub.add_parser("restore-json", help="restore a tenant JSON snapshot to a new isolated staging file")
+    restore_json.add_argument("--backup", required=True)
+    restore_json.add_argument("--target", required=True, help="new, non-existing isolated staging file; never a live database")
+    restore_json.add_argument("--tenant-id", required=True)
     args = parser.parse_args()
     if args.command == "keygen":
         print(Fernet.generate_key().decode("ascii"))
@@ -142,8 +238,12 @@ def main() -> None:
         result = create_encrypted_backup(args.database, args.output, key)
     elif args.command == "verify":
         result = verify_encrypted_backup(args.backup, key)
-    else:
+    elif args.command == "restore":
         result = restore_encrypted_backup(args.backup, args.target, key)
+    elif args.command == "verify-json":
+        result = verify_encrypted_json_backup(args.backup, key, args.tenant_id)
+    else:
+        result = restore_encrypted_json_backup(args.backup, args.target, key, args.tenant_id)
     print(result)
 
 
