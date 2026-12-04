@@ -11,7 +11,9 @@ def owner_client(tmp_path, monkeypatch):
     with main.db() as conn:
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(1,'Tenant One','general')")
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(2,'Tenant Two','general')")
-        conn.executescript(main.OWNER_CENTER_SCHEMA)
+    from app.owner_center_migration import apply_owner_center_migration
+    with main.db() as conn:
+        apply_owner_center_migration(conn)
 
     monkeypatch.setenv("LEADORA_OWNER_USER_IDS", "9001")
     user = {"id": 9001, "tenant_id": 1}
@@ -165,3 +167,20 @@ def test_module_status_change_is_audited_and_missing_module_is_not_created(owner
     events = client.get("/api/owner-center/audit").json()["events"]
     assert any(event["action"] == "module.suspended" and event["target_key"] == "audit-target" for event in events)
 
+
+
+def test_owner_center_schema_requires_explicit_versioned_migration(tmp_path, monkeypatch):
+    from app import main
+    from app.owner_center_migration import apply_owner_center_migration
+
+    monkeypatch.setattr(main, "DB_PATH", str(tmp_path / "migration-gate.db"))
+    main.init_db()
+    with main.db() as conn:
+        before = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_center_modules'").fetchone()
+        assert before is None
+        assert apply_owner_center_migration(conn) is True
+        assert apply_owner_center_migration(conn) is False
+        count = conn.execute("SELECT COUNT(*) FROM leadora_schema_migrations WHERE version='20261204_owner_center_v1'").fetchone()[0]
+        assert count == 1
+        after = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_center_modules'").fetchone()
+        assert after is not None
