@@ -1763,14 +1763,19 @@ app.include_router(create_commercial_ops_router(db, user_from_header))
 
 # Independent owner registry and AI command-center extension (additive; tenant-scoped).
 def _owner_center_allowed(user):
-    allowed = {part.strip() for part in os.getenv("LEADORA_OWNER_USER_IDS", "").split(",") if part.strip()}
-    if str(user.get("id")) in allowed:
-        return True
     try:
+        tenant_id = int(user.get("tenant_id"))
+        user_id = int(user.get("id"))
+        if tenant_id <= 0 or user_id <= 0:
+            return False
         with db() as c:
-            row = c.execute("SELECT user_id FROM finance_platform_owner WHERE singleton=1").fetchone()
-        return bool(row and str(row["user_id"]) == str(user.get("id")))
-    except sqlite3.OperationalError:
+            row = c.execute(
+                "SELECT role FROM owner_center_memberships "
+                "WHERE product_key='LEADORA' AND tenant_id=? AND user_id=? AND status='active'",
+                (tenant_id, user_id),
+            ).fetchone()
+        return bool(row and row["role"] in ("owner", "admin"))
+    except (TypeError, ValueError, sqlite3.OperationalError):
         return False
 
 def _owner_center_require(user):
