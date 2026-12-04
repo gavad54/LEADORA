@@ -12,10 +12,10 @@ def owner_client(tmp_path, monkeypatch):
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(1,'Tenant One','general')")
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(2,'Tenant Two','general')")
     from app.owner_center_migration import apply_owner_center_migration
+    from app.owner_membership import set_owner_membership
     with main.db() as conn:
         apply_owner_center_migration(conn)
-
-    monkeypatch.setenv("LEADORA_OWNER_USER_IDS", "9001")
+        set_owner_membership(conn, 1, 9001, "owner", "active")
     user = {"id": 9001, "tenant_id": 1}
     main.app.dependency_overrides[main.user_from_header] = lambda: user
     client = TestClient(main.app)
@@ -23,7 +23,7 @@ def owner_client(tmp_path, monkeypatch):
     main.app.dependency_overrides.clear()
 
 
-def test_owner_profile_requires_allowlisted_owner(owner_client, monkeypatch):
+def test_owner_profile_requires_product_tenant_membership(owner_client, monkeypatch):
     client, main, user = owner_client
     response = client.get("/api/owner-center/profile")
     assert response.status_code == 200
@@ -31,6 +31,21 @@ def test_owner_profile_requires_allowlisted_owner(owner_client, monkeypatch):
     assert response.json()["tenant_id"] == 1
 
     monkeypatch.setenv("LEADORA_OWNER_USER_IDS", "9002")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9002, "tenant_id": 1}
+    globally_allowlisted = client.get("/api/owner-center/profile")
+    assert globally_allowlisted.status_code == 403
+
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    wrong_tenant = client.get("/api/owner-center/profile")
+    assert wrong_tenant.status_code == 403
+
+
+def test_suspended_owner_membership_is_denied(owner_client):
+    client, main, _ = owner_client
+    with main.db() as conn:
+        conn.execute(
+            "UPDATE owner_center_memberships SET status='suspended' WHERE tenant_id=1 AND user_id=9001"
+        )
     denied = client.get("/api/owner-center/profile")
     assert denied.status_code == 403
 
@@ -79,6 +94,9 @@ def test_owner_data_is_tenant_scoped(owner_client):
         "dependencies": []
     })
     assert created.status_code == 200
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 2, 9001, "owner", "active")
     main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
     other_tenant = client.get("/api/owner-center/modules")
     assert other_tenant.status_code == 200
@@ -139,6 +157,9 @@ def test_owner_audit_is_tenant_scoped_and_records_revenue_lifecycle(owner_client
     assert "module.created" in actions
     assert "revenue.created" in actions
 
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 2, 9001, "owner", "active")
     main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
     other_tenant_events = client.get("/api/owner-center/audit")
     assert other_tenant_events.status_code == 200
