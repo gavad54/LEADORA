@@ -57,3 +57,15 @@ python -m app.migrate_owner_center
 ```
 
 این مهاجرت با شناسه 20261204_owner_center_v1 در جدول leadora_schema_migrations ثبت می‌شود و اجرای دوباره آن بی‌اثر است. ابتدا فقط روی دیتابیس آزمایشی اجرا و نتیجه را بررسی کنید؛ این PR هیچ دیتابیس زنده‌ای را تغییر نمی‌دهد.
+
+
+## بازیابی نسخه پشتیبان JSON هر tenant
+
+مسیر API مربوط به snapshot، فایل رمزگذاری‌شده JSON با پسوند .json.enc تولید می‌کند. این قالب با پشتیبان SQLite متفاوت است؛ برای همین، دستورهای مستقل زیر اضافه شده‌اند:
+
+```bash
+LEADORA_BACKUP_KEY=... python -m app.backup_restore verify-json --backup /data/backups/leadora-tenant-17.json.enc --tenant-id 17
+LEADORA_BACKUP_KEY=... python -m app.backup_restore restore-json --backup /data/backups/leadora-tenant-17.json.enc --target /data/staging/tenant-17-restored.json --tenant-id 17
+```
+
+verify-json فقط اصالت رمزنگاری و ساختار tenant/table را بررسی می‌کند. restore-json داده رمزگشایی‌شده را فقط در یک فایل جدید و غیرموجود در مسیر staging می‌نویسد؛ فایل موجود را بازنویسی نمی‌کند و هیچ دیتابیس زنده‌ای را تغییر نمی‌دهد. قبل از استفاده، مقصد را در یک مسیر staging ایزوله انتخاب کنید. این فرمان به‌تنهایی به معنی بازیابی کامل دیتابیس یا اثبات off-site backup نیست.
