@@ -404,6 +404,8 @@ def test_existing_consent_table_migrates_to_allow_revoked_status(tmp_path):
     connection.commit()
 
     create_router(lambda: connection, lambda: None)
+    # Re-running router initialization must not rebuild the upgraded table again.
+    create_router(lambda: connection, lambda: None)
 
     connection.execute("""
         UPDATE ai_consent_requests
