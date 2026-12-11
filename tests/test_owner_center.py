@@ -332,3 +332,42 @@ def test_workspace_links_to_owner_center_on_desktop_and_mobile(owner_client):
     assert response.status_code == 200
     assert 'location.href=\'/owner-center\'' in response.text
     assert 'href=\'/owner-center\'' in response.text
+
+
+def test_ai_analysis_reports_registered_but_inactive_dependencies(owner_client):
+    client, _, _ = owner_client
+    base = client.post("/api/owner-center/modules", json={
+        "module_key": "inactive-base",
+        "name": "ماژول پایه غیرفعال",
+        "dependencies": []
+    })
+    dependent = client.post("/api/owner-center/modules", json={
+        "module_key": "dependent-on-inactive",
+        "name": "ماژول وابسته",
+        "dependencies": ["inactive-base"]
+    })
+    engine = client.post("/api/owner-center/revenue-engines", json={
+        "engine_key": "inactive-module-revenue",
+        "name": "موتور متصل به ماژول غیرفعال",
+        "revenue_model": "subscription",
+        "pricing_unit": "month",
+        "linked_modules": ["inactive-base"]
+    })
+    assert base.status_code == dependent.status_code == engine.status_code == 200
+
+    analysis = client.post("/api/ai-command-center/analyze", json={})
+    assert analysis.status_code == 200, analysis.text
+    findings = analysis.json()["findings"]
+    assert len(findings) == 2
+    assert any(
+        item["category"] == "dependency"
+        and item["target"] == "dependent-on-inactive"
+        and "فعال نیست" in item["root_cause"]
+        for item in findings
+    )
+    assert any(
+        item["category"] == "revenue_dependency"
+        and item["target"] == "inactive-module-revenue"
+        and "فعال نیست" in item["root_cause"]
+        for item in findings
+    )
