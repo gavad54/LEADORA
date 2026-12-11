@@ -224,6 +224,7 @@ def create_router(db,user_from_header):
     for row in rows:
      if not (row["phone"] or "").strip() and (row["customer_name"] or "").casefold().strip()==normalized:
       match=row; break
+   consent=0
    if match:
     new_name=name or match["customer_name"]
     new_phone=phone or match["phone"]
