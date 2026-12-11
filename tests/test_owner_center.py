@@ -73,6 +73,79 @@ def test_module_is_draft_and_activation_requires_explicit_approval(owner_client)
     assert approved.json()["module"]["status"] == "enabled"
 
 
+def test_module_activation_requires_all_dependencies_to_be_enabled(owner_client):
+    client, _, _ = owner_client
+    parent = client.post("/api/owner-center/modules", json={
+        "module_key": "base-catalog",
+        "name": "کاتالوگ پایه",
+        "dependencies": []
+    })
+    child = client.post("/api/owner-center/modules", json={
+        "module_key": "sales-dashboard",
+        "name": "داشبورد فروش",
+        "dependencies": ["base-catalog"]
+    })
+    assert parent.status_code == 200
+    assert child.status_code == 200
+
+    blocked = client.patch("/api/owner-center/modules/sales-dashboard", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert blocked.status_code == 409
+    assert "فعال‌نشده" in blocked.json()["detail"]
+    assert client.get("/api/owner-center/modules").json()["modules"][0]["status"] == "draft"
+
+    parent_enabled = client.patch("/api/owner-center/modules/base-catalog", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert parent_enabled.status_code == 200
+    child_enabled = client.patch("/api/owner-center/modules/sales-dashboard", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert child_enabled.status_code == 200
+    assert child_enabled.json()["module"]["status"] == "enabled"
+
+
+def test_revenue_engine_activation_requires_linked_modules_to_be_enabled(owner_client):
+    client, _, _ = owner_client
+    module = client.post("/api/owner-center/modules", json={
+        "module_key": "customer-insights",
+        "name": "بینش مشتری",
+        "dependencies": []
+    })
+    assert module.status_code == 200
+    engine = client.post("/api/owner-center/revenue-engines", json={
+        "engine_key": "insights-subscription",
+        "name": "اشتراک بینش مشتری",
+        "revenue_model": "subscription",
+        "pricing_unit": "month",
+        "linked_modules": ["customer-insights"]
+    })
+    assert engine.status_code == 200
+
+    blocked = client.patch("/api/owner-center/revenue-engines/insights-subscription", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert blocked.status_code == 409
+    assert "فعال‌نشده" in blocked.json()["detail"]
+
+    module_enabled = client.patch("/api/owner-center/modules/customer-insights", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert module_enabled.status_code == 200
+    engine_enabled = client.patch("/api/owner-center/revenue-engines/insights-subscription", json={
+        "status": "enabled",
+        "owner_approved": True
+    })
+    assert engine_enabled.status_code == 200
+    assert engine_enabled.json()["revenue_engine"]["status"] == "enabled"
+
+
 def test_revenue_engine_rejects_missing_module_link(owner_client):
     client, _, _ = owner_client
     response = client.post("/api/owner-center/revenue-engines", json={
