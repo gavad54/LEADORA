@@ -77,6 +77,17 @@ def create_router(db,user_from_header):
   """)
  def audit(c,tid,actor,actor_id,event,entity,eid,detail):
   c.execute("INSERT INTO ai_audit_events(tenant_id,actor_type,actor_id,event_type,entity_type,entity_id,detail_json) VALUES(?,?,?,?,?,?,?)",(tid,actor,actor_id,event,entity,eid,json.dumps(detail,ensure_ascii=False)))
+ def require_approval_authority(c,user):
+  """Fail closed: only an active LEADORA owner/admin may approve high-impact actions."""
+  try:
+   membership=c.execute(
+    "SELECT role,status FROM owner_center_memberships WHERE product_key='LEADORA' AND tenant_id=? AND user_id=?",
+    (user["tenant_id"],user["id"]),
+   ).fetchone()
+  except Exception:
+   raise HTTPException(403,"برای تأیید این اقدام، عضویت مالک معتبر لازم است.")
+  if not membership or membership["status"]!="active" or membership["role"] not in ("owner","admin"):
+   raise HTTPException(403,"فقط مالک یا مدیر فعال LEADORA می‌تواند این اقدام را تأیید کند.")
  def call_live_llm(message,intent,customer_name,history=None):
   """Use a local Ollama model or OpenAI Responses API; never claim external actions."""
   provider=os.getenv("LEADORA_AI_PROVIDER","").strip().lower()
@@ -265,10 +276,17 @@ def create_router(db,user_from_header):
     raise HTTPException(409,"ترتیب فرایند رعایت نشده است؛ مرحله فعلی: "+LABELS.get(row["stage"],row["stage"]))
    if body.action=="draft_contact" and not row["consent_to_follow_up"]:
     raise HTTPException(409,"پیش‌نویس تماس تا ثبت رضایت مشتری مجاز نیست.")
-   if body.action in ("confirm_order","start_delivery","mark_settled") and not body.approved:
-    raise HTTPException(409,"این اقدام نیازمند تأیید صریح انسانی است.")
+   approval_required=body.action in ("confirm_order","start_delivery","mark_settled")
+   if approval_required:
+    if not body.approved:
+     raise HTTPException(409,"این اقدام نیازمند تأیید صریح مالک یا مدیر مجاز است.")
+    require_approval_authority(c,user)
    c.execute("UPDATE ai_workflows SET stage=?,human_required=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(stage,int(human),next_action,workflow_id,tid))
-   if human: c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
+   if human:
+    if approval_required:
+     c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,decided_by,note,decided_at) VALUES(?,?,?,'approved','human',?,?,CURRENT_TIMESTAMP)",(tid,workflow_id,body.action,user["id"],body.note))
+    else:
+     c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
    audit(c,tid,"human" if body.approved else "ai",user["id"] if body.approved else None,"workflow.advanced","workflow",workflow_id,{"action":body.action,"stage":stage,"approved":body.approved})
   return {"id":workflow_id,"stage":stage,"stage_label":LABELS[stage],"human_required":human,"next_action":next_action,"external_action_executed":False}
  @router.get("/api/ai/approvals")
@@ -278,6 +296,7 @@ def create_router(db,user_from_header):
  @router.post("/api/ai/approvals/{approval_id}/decide")
  def decide(approval_id:int,body:AdvanceIn,user=Depends(user_from_header)):
   with db() as c:
+   require_approval_authority(c,user)
    row=c.execute("SELECT * FROM ai_approvals WHERE id=? AND tenant_id=?",(approval_id,user["tenant_id"])).fetchone()
    if not row: raise HTTPException(404,"درخواست تأیید یافت نشد.")
    if row["status"]!="pending": raise HTTPException(409,"درخواست قبلاً تعیین تکلیف شده است.")
