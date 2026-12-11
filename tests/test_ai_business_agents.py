@@ -119,3 +119,35 @@ def test_lead_generation_and_marketing_agents_are_specialized_and_consent_gated(
     assert "bulk_send" in by_id["channel_orchestrator"]["approval_required"]
     assert "public_or_licensed_sources_only" == by_id["market_intelligence"]["data_policy"]
     assert "no_revenue_attribution_without_verified_order_and_method_disclosure" == by_id["marketing_attribution"]["data_policy"]
+
+
+def test_fourteen_business_evaluation_agents_have_evidence_first_contracts():
+    headers = account("fourteen-evaluators")
+    response = client.get("/api/ai/agents", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    evaluators = payload["evaluation_agents"]
+    expected = {
+        "customer_retention_eval", "customer_evaluation", "customer_experience",
+        "procurement_eval", "demand_eval", "supplier_eval", "business_operations_eval",
+        "sales_performance_eval", "marketing_performance_eval",
+        "distribution_performance_eval", "inventory_performance_eval",
+        "workforce_performance_eval", "enterprise_performance_eval",
+        "performance_improvement",
+    }
+    by_id = {agent["id"]: agent for agent in evaluators}
+    assert set(by_id) == expected
+    for agent in evaluators:
+        assert agent["group"] == "business_evaluation"
+        assert agent["inputs"]
+        assert agent["outputs"]
+        assert agent["data_policy"]
+    assert by_id["customer_evaluation"]["outputs"] == [
+        "component_scores", "weights", "evidence", "confidence", "insufficient_dimensions"
+    ]
+    assert "no_composite_score_when_material_domains_are_missing" == by_id[
+        "enterprise_performance_eval"
+    ]["data_policy"]
+    assert "no_sensitive_trait_or_personality_scoring" == by_id[
+        "workforce_performance_eval"
+    ]["data_policy"]
