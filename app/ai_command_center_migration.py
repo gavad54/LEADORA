@@ -47,6 +47,11 @@ def _upgrade_consent_revocation(connection: sqlite3.Connection) -> bool:
         return False
     connection.execute("BEGIN IMMEDIATE")
     try:
+        # Re-check after acquiring the write lock: another worker may have
+        # completed this migration while this connection was waiting.
+        if _is_applied(connection, CONSENT_REVOCATION_VERSION):
+            connection.commit()
+            return False
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_consent_requests'"
         ).fetchone()
