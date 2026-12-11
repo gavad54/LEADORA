@@ -58,12 +58,13 @@ def test_customer_chat_persists_history_and_flags_handoff(monkeypatch):
     h = _workspace(c, str(os.getpid()) + "-chat")
     r = c.post("/api/ai/chat", headers=h, json={
         "message": "قیمت این کالا چنده؟", "customer_name": "خریدار",
-        "channel": "test", "consent_to_follow_up": False
+        "channel": "test", "consent_to_follow_up": True
     })
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["intent"] == "pricing"
     assert data["automation"]["live_llm"] is False
+    assert data["automation"]["consent_to_follow_up"] is False
     history = c.get(f"/api/ai/chat/{data['conversation_id']}", headers=h)
     assert history.status_code == 200
     assert len(history.json()["messages"]) == 2
@@ -184,9 +185,14 @@ def test_followup_requires_customer_decision_via_one_time_token():
     })
     assert c.get("/api/ai/workflows", headers=h).json()[0]["consent_to_follow_up"] is False
 
+    stale_request = c.post(f"/api/ai/consent-requests/{wid}", headers=h)
+    assert stale_request.status_code == 200, stale_request.text
+    stale_token = stale_request.json()["consent_token"]
     request = c.post(f"/api/ai/consent-requests/{wid}", headers=h)
     assert request.status_code == 200, request.text
     token = request.json()["consent_token"]
+    stale = c.post(f"/api/public/ai/consent/{stale_token}", json={"consent": True})
+    assert stale.status_code == 409
     decision = c.post(f"/api/public/ai/consent/{token}", json={"consent": True})
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == "granted"
