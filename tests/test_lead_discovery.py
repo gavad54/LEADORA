@@ -58,7 +58,7 @@ def test_ideal_customer_profile_is_tenant_scoped_and_leads_are_explainably_score
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.setattr(discovery, "_search_tavily", lambda query, limit: [
         {"name": "Berlin Industrial Pump Distributor", "url": "https://berlin-pumps.example/business",
-         "summary": "Wholesale industrial pumps and water treatment equipment for German distributors.",
+         "summary": "Wholesale industrial pumps and water treatment equipment for distributors in Germany.",
          "source": "web_search", "score": 0.91},
         {"name": "Pet Grooming Studio", "url": "https://pet-grooming.example/about",
          "summary": "Pet grooming and pet accessories for local customers.",
