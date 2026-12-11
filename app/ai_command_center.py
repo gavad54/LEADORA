@@ -276,18 +276,20 @@ def create_router(db,user_from_header):
     raise HTTPException(409,"ترتیب فرایند رعایت نشده است؛ مرحله فعلی: "+LABELS.get(row["stage"],row["stage"]))
    if body.action=="draft_contact" and not row["consent_to_follow_up"]:
     raise HTTPException(409,"پیش‌نویس تماس تا ثبت رضایت مشتری مجاز نیست.")
-   approval_required=body.action in ("confirm_order","start_delivery","mark_settled")
-   if approval_required:
-    if not body.approved:
-     raise HTTPException(409,"این اقدام نیازمند تأیید صریح مالک یا مدیر مجاز است.")
-    require_approval_authority(c,user)
-   human_required=human and not approval_required
+   # These transitions represent external facts, not an owner's permission.
+   # Never let an internal approval impersonate customer consent, carrier dispatch,
+   # or verified payment evidence. Those integrations are not connected yet.
+   blocked_external_facts={
+    "confirm_order":"تأیید سفارش باید از خود مشتری و از مسیر ثبت‌شده دریافت شود؛ تأیید مالک جایگزین رضایت مشتری نیست.",
+    "start_delivery":"شروع ارسال فقط پس از اتصال شرکت حمل و دریافت شناسه معتبر اعزام قابل ثبت است.",
+    "mark_settled":"تسویه فقط پس از تطبیق رسید معتبر یا پاسخ تأییدشده درگاه/بانک قابل ثبت است."
+   }
+   if body.action in blocked_external_facts:
+    raise HTTPException(409,blocked_external_facts[body.action])
+   human_required=human
    c.execute("UPDATE ai_workflows SET stage=?,human_required=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(stage,int(human_required),next_action,workflow_id,tid))
    if human:
-    if approval_required:
-     c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,decided_by,note,decided_at) VALUES(?,?,?,'approved','human',?,?,CURRENT_TIMESTAMP)",(tid,workflow_id,body.action,user["id"],body.note))
-    else:
-     c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
+    c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
    audit(c,tid,"human" if body.approved else "ai",user["id"] if body.approved else None,"workflow.advanced","workflow",workflow_id,{"action":body.action,"stage":stage,"approved":body.approved})
   return {"id":workflow_id,"stage":stage,"stage_label":LABELS[stage],"human_required":human_required,"next_action":next_action,"external_action_executed":False}
  @router.get("/api/ai/approvals")
