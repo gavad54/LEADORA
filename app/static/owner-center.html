@@ -44,7 +44,7 @@
       <div class="kicker">OWNER CONTROL · AI-ASSISTED OPERATIONS</div>
       <h2>فرماندهی شفاف، کنترل کامل، توسعه مرحله‌ای</h2>
       <p>مدیریت مالکیت، ماژول‌ها و موتورهای درآمدی لیدورا در یک فضای مستقل. هر قابلیت ابتدا به‌صورت پیش‌نویس ثبت می‌شود؛ فعال‌سازی فقط با تأیید صریح مالک و ثبت سابقه ممیزی انجام می‌گیرد.</p>
-      <div class="hero-actions"><button class="btn mint" type="button" onclick="document.getElementById('modules').scrollIntoView()">افزودن ماژول</button><button class="btn outline" type="button" onclick="document.getElementById('revenue').scrollIntoView()">تعریف موتور درآمدی</button><button class="btn outline" type="button" onclick="runAnalysis()">تحلیل وضعیت توسط AI</button></div>
+      <div class="hero-actions"><button class="btn mint" data-write-only type="button" onclick="document.getElementById('modules').scrollIntoView()">افزودن ماژول</button><button class="btn outline" data-write-only type="button" onclick="document.getElementById('revenue').scrollIntoView()">تعریف موتور درآمدی</button><button class="btn outline" data-write-only type="button" onclick="runAnalysis()">تحلیل وضعیت توسط AI</button></div>
     </section>
     <section class="metrics" aria-label="شاخص‌های مرکز مالک">
       <article class="metric"><small>ماژول‌های ثبت‌شده</small><strong id="moduleCount">—</strong><span>در محدوده مالکیت شما</span></article>
@@ -55,7 +55,7 @@
     <div class="grid">
       <section class="card" id="modules">
         <div class="card-head"><div><h3>مدیریت ماژول‌ها</h3><p>قابلیت جدید را تعریف کنید؛ ثبت اولیه فقط پیش‌نویس است.</p></div><span class="tag">MODULE REGISTRY</span></div>
-        <form id="moduleForm">
+        <form id="moduleForm" data-write-only>
           <div class="form-grid">
             <div class="field"><label for="moduleKey">شناسه یکتا</label><input id="moduleKey" required maxlength="80" placeholder="مثلاً sales-insights"></div>
             <div class="field"><label for="moduleName">نام ماژول</label><input id="moduleName" required maxlength="120" placeholder="مرکز تحلیل فروش"></div>
@@ -67,7 +67,7 @@
       </section>
       <section class="card" id="revenue">
         <div class="card-head"><div><h3>موتورهای درآمدی</h3><p>مدل درآمد، واحد قیمت‌گذاری و ماژول‌های مرتبط را مشخص کنید.</p></div><span class="tag">REVENUE ENGINES</span></div>
-        <form id="engineForm">
+        <form id="engineForm" data-write-only>
           <div class="form-grid">
             <div class="field"><label for="engineKey">شناسه یکتا</label><input id="engineKey" required maxlength="80" placeholder="مثلاً pro-subscription"></div>
             <div class="field"><label for="engineName">نام موتور درآمدی</label><input id="engineName" required maxlength="120" placeholder="اشتراک حرفه‌ای"></div>
@@ -82,13 +82,13 @@
       <div class="card-head"><div><h3>فهرست ماژول‌ها و موتورهای درآمدی</h3><p>وضعیت هر مورد را پس از بررسی، از همین بخش مدیریت کنید.</p></div><button class="btn soft" id="reloadLists" type="button">بارگذاری مجدد</button></div>
       <div class="grid"><div><h3>ماژول‌ها</h3><div class="data-list"><pre id="modulesList">در حال بارگذاری…</pre></div></div><div><h3>موتورهای درآمدی</h3><div class="data-list"><pre id="enginesList">در حال بارگذاری…</pre></div></div></div>
       <div class="grid" style="margin-top:14px">
-        <form id="moduleStatusForm"><div class="field"><label for="moduleStatusKey">شناسه ماژول برای تغییر وضعیت</label><input id="moduleStatusKey" required placeholder="شناسه دقیق ماژول"></div><div class="field" style="margin-top:8px"><label for="moduleStatus">وضعیت جدید</label><select id="moduleStatus"><option value="validating">ارسال برای اعتبارسنجی</option><option value="enabled">فعال‌سازی با تأیید مالک</option><option value="suspended">تعلیق</option><option value="deprecated">بازنشسته‌سازی</option></select></div><button class="btn soft" id="setModuleStatus" style="margin-top:10px" type="submit">ثبت وضعیت ماژول</button></form>
-        <form id="engineStatusForm"><div class="field"><label for="engineStatusKey">شناسه موتور درآمدی</label><input id="engineStatusKey" required placeholder="شناسه دقیق موتور"></div><div class="field" style="margin-top:8px"><label for="engineStatus">وضعیت جدید</label><select id="engineStatus"><option value="validating">ارسال برای اعتبارسنجی</option><option value="enabled">فعال‌سازی با تأیید مالک</option><option value="suspended">تعلیق</option><option value="deprecated">بازنشسته‌سازی</option></select></div><button class="btn soft" id="setEngineStatus" style="margin-top:10px" type="submit">ثبت وضعیت موتور</button></form>
+        <form id="moduleStatusForm" data-write-only><div class="field"><label for="moduleStatusKey">شناسه ماژول برای تغییر وضعیت</label><input id="moduleStatusKey" required placeholder="شناسه دقیق ماژول"></div><div class="field" style="margin-top:8px"><label for="moduleStatus">وضعیت جدید</label><select id="moduleStatus"><option value="validating">ارسال برای اعتبارسنجی</option><option value="enabled">فعال‌سازی با تأیید مالک</option><option value="suspended">تعلیق</option><option value="deprecated">بازنشسته‌سازی</option></select></div><button class="btn soft" id="setModuleStatus" style="margin-top:10px" type="submit">ثبت وضعیت ماژول</button></form>
+        <form id="engineStatusForm" data-write-only><div class="field"><label for="engineStatusKey">شناسه موتور درآمدی</label><input id="engineStatusKey" required placeholder="شناسه دقیق موتور"></div><div class="field" style="margin-top:8px"><label for="engineStatus">وضعیت جدید</label><select id="engineStatus"><option value="validating">ارسال برای اعتبارسنجی</option><option value="enabled">فعال‌سازی با تأیید مالک</option><option value="suspended">تعلیق</option><option value="deprecated">بازنشسته‌سازی</option></select></div><button class="btn soft" id="setEngineStatus" style="margin-top:10px" type="submit">ثبت وضعیت موتور</button></form>
       </div>
     </section>
     <section class="card" id="ai">
       <div class="card-head"><div><h3>فرماندهی هوش مصنوعی</h3><p>تحلیل وابستگی‌ها و شناسایی موارد نیازمند رسیدگی؛ بدون تغییر خودکار محیط تولید.</p></div><span class="tag">AI COMMAND CENTER</span></div>
-      <div class="form-actions"><button class="btn primary" id="analyze" type="button">اجرای تحلیل</button><button class="btn soft" id="findings" type="button">مشاهده یافته‌ها</button></div>
+      <div class="form-actions"><button class="btn primary" data-write-only id="analyze" type="button">اجرای تحلیل</button><button class="btn soft" id="findings" type="button">مشاهده یافته‌ها</button></div>
       <div id="aiResult" class="status" hidden></div>
     </section>
     <section class="card" id="audit">
@@ -132,9 +132,11 @@ async function connect() {
   if (!token) { showAuthMessage('نشست پیدا نشد. ابتدا از صفحه اصلی وارد شوید یا توکن نشست را وارد کنید.','warn'); return; }
   try {
     const profile=await api('/api/owner-center/profile');
-    $('identity').textContent='مالک '+profile.owner_user_id+' · فضای '+profile.tenant_id;
+    $('identity').textContent=profile.role+' · فضای '+profile.tenant_id;
+    const canManage=(profile.capabilities || []).includes('modules.manage');
+    document.querySelectorAll('[data-write-only]').forEach(element=>{element.hidden=!canManage;});
     $('auth').hidden=true; $('workspace').hidden=false;
-    await refresh(); showMessage('اتصال به مرکز مالک برقرار شد. داده‌ها از حساب و فضای مجاز شما بارگذاری شدند.','success');
+    await refresh(); showMessage(canManage?'اتصال به مرکز مالک برقرار شد.':'دسترسی مشاهده‌گر فعال است؛ امکان تغییر اطلاعات برای این نقش وجود ندارد.','success');
   } catch (error) {
     $('workspace').hidden=true; $('auth').hidden=false;
     showAuthMessage(error.message,'error');
