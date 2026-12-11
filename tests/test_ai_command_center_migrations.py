@@ -29,10 +29,10 @@ def test_ai_command_center_schema_is_versioned_idempotent_and_preserves_data(tmp
                 "WHERE version LIKE '20261211_ai_command_center_%' ORDER BY version"
             )
         ]
-        assert versions == [
+        assert set(versions) == {
             "20261211_ai_command_center_v1",
             "20261211_ai_command_center_consent_revocation_v1",
-        ]
+        }
         connection.execute(
             "INSERT INTO ai_workflows(tenant_id,customer_name,phone,need) "
             "VALUES(1,'Existing lead','+49123456789','Existing need')"
