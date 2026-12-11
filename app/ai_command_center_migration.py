@@ -30,7 +30,7 @@ def _apply_schema(connection: sqlite3.Connection) -> bool:
     script = (
         "BEGIN IMMEDIATE;\n"
         + sql
-        + "\nINSERT INTO leadora_schema_migrations(version) VALUES ('"
+        + "\nINSERT OR IGNORE INTO leadora_schema_migrations(version) VALUES ('"
         + MIGRATION_VERSION
         + "');\nCOMMIT;\n"
     )
