@@ -233,13 +233,13 @@ def create_router(db,user_from_header):
     new_phone=phone or match["phone"]
     new_need=body.need.strip() or match["need"]
     new_source=source if source not in ("import","manual","unknown") else match["source"]
-    # Only the customer-facing one-time-token endpoint may grant consent.
-    # An explicit false from an authenticated operator is treated as withdrawal.
-    consent=0 if body.consent_to_follow_up is False else int(match["consent_to_follow_up"])
+    # Neither a staff member nor an importer can grant or withdraw customer consent.
+    # Only the customer-facing one-time-token endpoint may change this state.
+    consent=int(match["consent_to_follow_up"])
     c.execute("UPDATE ai_workflows SET customer_name=?,phone=?,need=?,source=?,consent_to_follow_up=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",
       (new_name,new_phone,new_need,new_source,consent,"ارزیابی سرنخ تکراری/به‌روزشده و تکمیل اطلاعات",match["id"],tid))
     wid=match["id"]; created=False
-    audit(c,tid,"ai",None,"discovery.duplicate_updated","workflow",wid,{"source":source,"phone_match":bool(phone_digits),"consent_updated":body.consent_to_follow_up is not None})
+    audit(c,tid,"ai",None,"discovery.duplicate_updated","workflow",wid,{"source":source,"phone_match":bool(phone_digits),"operator_consent_field_ignored":body.consent_to_follow_up is not None})
    else:
     cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",
       (tid,name,phone,body.need.strip(),source,0,"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
