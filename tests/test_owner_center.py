@@ -226,6 +226,14 @@ def test_ai_analysis_records_dependency_findings_without_production_changes(owne
     assert history.json()["findings"][0]["target_key"] == "dependent-module"
 
 
+def test_owner_dashboard_marks_mutation_controls_for_role_based_visibility(owner_client):
+    client, _, _ = owner_client
+    response = client.get("/owner-center")
+    assert response.status_code == 200
+    assert response.text.count("data-write-only") >= 8
+    assert "دسترسی مشاهده‌گر فعال است" in response.text
+
+
 def test_owner_dashboard_route_is_served(owner_client):
     client, _, _ = owner_client
     response = client.get("/owner-center")
