@@ -437,3 +437,31 @@ def test_customer_declining_consent_keeps_followups_blocked():
     })
     assert denied.status_code == 409
 
+def test_consent_withdrawal_blocks_previously_queued_followup():
+    c = TestClient(app)
+    h = _workspace(c, str(os.getpid()) + "-consent-revoke-queued")
+    wf = c.post("/api/ai/workflows", headers=h, json={
+        "customer_name": "Withdraw Buyer", "need": "bulk packaging", "source": "website"
+    })
+    wid = wf.json()["id"]
+    first = c.post(f"/api/ai/consent-requests/{wid}", headers=h, json={}).json()
+    grant = c.post("/api/public/ai/consent", json={
+        "token": first["consent_token"], "consent": True
+    })
+    assert grant.status_code == 200
+    queued = c.post("/api/ai/followups", headers=h, json={
+        "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
+    })
+    assert queued.status_code == 200
+
+    withdrawal = c.post(f"/api/ai/consent-requests/{wid}", headers=h, json={}).json()
+    declined = c.post("/api/public/ai/consent", json={
+        "token": withdrawal["consent_token"], "consent": False
+    })
+    assert declined.status_code == 200
+    run = c.post("/api/ai/followups/run", headers=h)
+    assert run.status_code == 200
+    item = next(x for x in c.get("/api/ai/followups", headers=h).json() if x["id"] == queued.json()["id"])
+    assert item["status"] == "blocked"
+    assert item["sent"] is False
+
