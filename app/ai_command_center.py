@@ -1,28 +1,73 @@
 """Tenant-isolated AI command center and lead-to-cash workflow foundation for LEADORA."""
+import hashlib
 import json
+import math
 import os
+import secrets
 import urllib.request
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 AGENTS = [
  {"id":"commander","name":"فرمانده مرکزی","purpose":"تخصیص کار، اولویت‌بندی، کنترل SLA، پایش ایجنت‌ها و ارجاع استثناها","autonomy":"coordinate"},
- {"id":"discovery","name":"مشتری‌یابی","purpose":"کشف و ثبت سرنخ از منابع مجاز و متصل، حذف موارد تکراری","autonomy":"prepare"},
- {"id":"qualification","name":"ارزیابی سرنخ","purpose":"امتیازدهی تناسب مشتری، نیاز، کیفیت داده و اولویت پیگیری","autonomy":"recommend"},
- {"id":"outreach","name":"ارتباط و پیگیری","purpose":"تهیه پیام شخصی‌سازی‌شده و زمان‌بندی تماس با رعایت رضایت","autonomy":"draft_only"},
+ {"id":"discovery","name":"مشتری‌یابی هوشمند","purpose":"کشف بازار هدف، پایش منابع مجاز، دریافت سرنخ چندمنبعی، رفع تکرار و ثبت منشأ داده","autonomy":"prepare","domain":"lead_generation","inputs":["ideal_customer_profile","approved_source_connectors","public_business_data","referrals","website_inquiries"],"outputs":["source_attributed_leads","deduplication_result","source_quality","market_coverage"],"approval_required":["new_data_provider","bulk_import","external_contact"],"data_policy":"lawful_sources_only_no_prohibited_scraping_no_contact_without_permission"},
+ {"id":"qualification","name":"ارزیابی و اولویت‌بندی سرنخ","purpose":"امتیازدهی توضیح‌پذیر بر اساس تناسب مشتری ایده‌آل، نیاز، اختیار خرید، زمان‌بندی و کیفیت داده","autonomy":"recommend","domain":"lead_scoring","inputs":["ideal_customer_profile","lead_firmographics","discovery_answers","engagement_events","data_quality"],"outputs":["fit_score","intent_score","readiness_tier","score_explanation","missing_information"],"approval_required":["automated_decision_with_material_business_impact"],"data_policy":"explainable_scoring_no_sensitive_trait_inference"},
+ {"id":"outreach","name":"بازاریابی ارتباطی و پرورش سرنخ","purpose":"طراحی توالی پیگیری شخصی‌سازی‌شده بر اساس نیاز، مرحله قیف، کانال مجاز و ترجیح مخاطب","autonomy":"draft_only","domain":"lead_nurturing","inputs":["lead_profile","consent_and_channel_preferences","journey_stage","approved_content","interaction_history"],"outputs":["personalized_message_draft","followup_sequence","send_window_recommendation","suppression_reason"],"approval_required":["first_campaign_activation","bulk_send","external_message","discount_or_claim"],"data_policy":"consent_and_opt_out_enforced_before_every_send"},
  {"id":"sales_chat","name":"چت‌بات فروش","purpose":"کشف نیاز، پاسخ مستند از کاتالوگ، تکمیل اطلاعات و ارجاع هوشمند","autonomy":"assist"},
- {"id":"offer","name":"پیشنهاد و مذاکره","purpose":"ساخت پیشنهاد از قیمت‌نامه معتبر و رعایت سقف تخفیف","autonomy":"draft_only"},
+ {"id":"offer","name":"پیشنهاد تجاری و مذاکره هوشمند","purpose":"تولید پیشنهاد متناسب با نیاز و قیمت‌نامه معتبر، مدیریت نسخه‌ها و پیشنهاد گام بعد مذاکره","autonomy":"draft_only","domain":"sales_conversion","inputs":["verified_customer_need","approved_catalog","approved_price_list","commercial_terms","discount_policy"],"outputs":["tailored_offer_draft","line_item_rationale","validity_and_exclusions","negotiation_next_step"],"approval_required":["price_override","discount_exception","contractual_commitment"],"data_policy":"no_unapproved_terms_or_unverified_product_claims"},
  {"id":"order_guard","name":"کنترل سفارش","purpose":"اعتبارسنجی اقلام، مقدار، قیمت، نشانی، شرایط و تأیید مشتری","autonomy":"validate"},
  {"id":"credit_risk","name":"ریسک و اعتبار","purpose":"بررسی سیاست اعتبار و بدهی سررسیدگذشته و هشدار ریسک","autonomy":"recommend"},
  {"id":"inventory","name":"موجودی و تأمین","purpose":"کنترل موجودی معتبر، کمبود، گردش کند و پیشنهاد تأمین","autonomy":"recommend"},
  {"id":"warehouse","name":"انبار و آماده‌سازی","purpose":"تهیه لیست برداشت، کنترل مغایرت و ثبت آمادگی ارسال","autonomy":"prepare"},
  {"id":"delivery","name":"توزیع و تحویل","purpose":"پیشنهاد مسیر، هماهنگی با حمل متصل و پیگیری مدرک تحویل","autonomy":"prepare"},
  {"id":"settlement","name":"تسویه و وصول","purpose":"تطبیق فاکتور، سررسید و رسید پرداخت و پیشنهاد یادآوری","autonomy":"recommend"},
- {"id":"retention","name":"حفظ مشتری","purpose":"تشخیص افت تعامل، ریسک ریزش و تهیه برنامه بازگشت","autonomy":"draft_only"},
+ {"id":"retention","name":"حفظ مشتری","purpose":"تشخیص افت تعامل، ریسک ریزش و تهیه برنامه بازگشت","autonomy":"draft_only","domain":"customer_success","inputs":["customer_interactions","customer_orders","complaints","customer_consent"],"outputs":["risk_factors","risk_band","confidence","retention_plan"],"approval_required":["external_outreach","discount_or_offer"],"data_policy":"no_prediction_without_sufficient_history"},
  {"id":"analytics","name":"تحلیل و پیش‌بینی","purpose":"تحلیل قیف فروش، علل توقف، بهره‌وری مناطق و KPIها","autonomy":"recommend"},
+ {"id":"procurement_intelligence","name":"خرید هوشمند","purpose":"تبدیل نیاز تأمین و استعلام‌های معتبر به پیشنهاد خرید قابل بررسی","autonomy":"draft_only","domain":"procurement","inputs":["procurement_needs","procurement_quotes","procurement_suppliers"],"outputs":["ranked_quotes","total_cost_comparison","purchase_draft","missing_evidence"],"approval_required":["purchase_order","supplier_commitment","payment"],"data_policy":"currency_and_supplier_verification_required"},
+ {"id":"demand_forecasting","name":"پیش‌بینی تقاضا","purpose":"برآورد تقاضای کالا و منطقه همراه با عدم‌قطعیت و کیفیت داده","autonomy":"recommend","domain":"planning","inputs":["historical_sales","order_lines","returns","seasonality"],"outputs":["forecast_range","confidence","data_quality","reorder_signal"],"approval_required":["inventory_commitment","purchase_order"],"data_policy":"no_forecast_without_sufficient_history"},
+ {"id":"supplier_intelligence","name":"هوشمندی تأمین‌کنندگان","purpose":"ارزیابی کیفیت، قیمت، تحویل و ریسک تأمین‌کننده","autonomy":"recommend","domain":"procurement","inputs":["supplier_quotes","receipts","quality_incidents","delivery_history"],"outputs":["supplier_scorecard","risk_factors","comparison"],"approval_required":["supplier_activation","supplier_replacement"],"data_policy":"unverified_sources_are_labelled"},
+ {"id":"sales_growth","name":"رشد فروش","purpose":"کشف فرصت‌های رشد و فروش مکمل با تکیه بر داده ثبت‌شده","autonomy":"recommend","domain":"sales","inputs":["sales_pipeline","customer_orders","product_catalog"],"outputs":["growth_opportunities","supporting_evidence","estimated_range"],"approval_required":["price_change","commercial_offer","customer_outreach"],"data_policy":"no_guaranteed_revenue_claims"},
+ {"id":"customer_segmentation","name":"بخش‌بندی مشتریان","purpose":"گروه‌بندی مشتریان بر اساس رفتار و نیازهای ثبت‌شده","autonomy":"recommend","domain":"crm","inputs":["customer_profiles","customer_orders","customer_interactions"],"outputs":["segments","segment_rules","coverage_report"],"approval_required":["bulk_campaign","data_export"],"data_policy":"tenant_scoped_minimum_data"},
+ {"id":"pricing_intelligence","name":"هوشمندی قیمت","purpose":"تحلیل قیمت‌های ثبت‌شده و ارائه پیشنهاد در چارچوب سیاست مالک","autonomy":"recommend","domain":"pricing","inputs":["approved_price_lists","product_cost_inputs","quote_history"],"outputs":["price_analysis","margin_scenarios","recommendation"],"approval_required":["price_change","discount_override"],"data_policy":"never_changes_prices_automatically"},
+ {"id":"campaign_optimization","name":"بهینه‌سازی کمپین","purpose":"تحلیل عملکرد کمپین و پیشنهاد بهبود جذب و تبدیل","autonomy":"recommend","domain":"marketing","inputs":["campaign_spend","campaign_leads","attributed_conversions"],"outputs":["campaign_metrics","channel_comparison","optimization_draft"],"approval_required":["campaign_launch","external_message","budget_commitment"],"data_policy":"attribution_quality_must_be_disclosed"},
+ {"id":"market_intelligence","name":"هوشمندی بازار و شناسایی مشتری هدف","purpose":"تعریف بازار قابل دسترس، بخش‌ها، نیازها و فرصت‌های جغرافیایی/صنفی","autonomy":"recommend","domain":"marketing_strategy","inputs":["market_sources","product_capabilities","ideal_customer_profile","competitor_public_information"],"outputs":["market_segments","opportunity_map","icp_recommendations","evidence_quality"],"approval_required":["paid_market_data","new_external_provider"],"data_policy":"public_or_licensed_sources_only"},
+ {"id":"lead_enrichment","name":"غنی‌سازی و تکمیل سرنخ","purpose":"تکمیل داده‌های تجاری سرنخ با منبع و زمان اعتبار مشخص","autonomy":"prepare","domain":"lead_data","inputs":["lead_records","licensed_business_sources","customer_submitted_data"],"outputs":["verified_business_fields","source_provenance","confidence_by_field","missing_fields"],"approval_required":["sensitive_or_paid_data_source","bulk_enrichment"],"data_policy":"field_level_provenance_minimization_and_retention_limits"},
+ {"id":"campaign_strategy","name":"طراحی و برنامه‌ریزی کمپین","purpose":"تبدیل هدف کسب‌وکار به کمپین، مخاطب، پیام، کانال، زمان‌بندی و KPI","autonomy":"draft_only","domain":"campaign_planning","inputs":["campaign_objective","approved_segments","budget_limits","brand_guidelines","channel_capabilities"],"outputs":["campaign_brief","audience_rules","channel_plan","content_variants","measurement_plan"],"approval_required":["campaign_activation","budget_commitment","audience_export"],"data_policy":"no_campaign_without_defined_objective_and_measurement"},
+ {"id":"content_studio","name":"استودیوی محتوای بازاریابی","purpose":"تولید و آزمون نسخه‌های محتوایی متناسب با محصول، بخش مخاطب و مرحله سفر مشتری","autonomy":"draft_only","domain":"marketing_content","inputs":["approved_product_facts","brand_voice","audience_segment","campaign_brief"],"outputs":["email_and_message_drafts","landing_copy","sales_scripts","creative_briefs","claim_checklist"],"approval_required":["publication","external_distribution","regulated_product_claim"],"data_policy":"claims_must_be_supported_by_approved_product_facts"},
+ {"id":"channel_orchestrator","name":"هماهنگ‌سازی کانال‌های بازاریابی","purpose":"هماهنگی تقویم و توالی کانال‌های متصل با جلوگیری از ارسال تکراری و رعایت ترجیحات","autonomy":"draft_only","domain":"channel_operations","inputs":["approved_campaign","consent_registry","channel_preferences","frequency_caps","connector_health"],"outputs":["channel_schedule","suppression_list","delivery_status","retry_plan"],"approval_required":["connector_activation","bulk_send","new_channel_permission"],"data_policy":"global_suppression_and_optout_checks_before_each_dispatch"},
+ {"id":"marketing_attribution","name":"انتساب و سنجش بازده بازاریابی","purpose":"اندازه‌گیری مسیر تبدیل و تفکیک همبستگی از انتساب قابل اثبات","autonomy":"recommend","domain":"marketing_analytics","inputs":["campaign_touchpoints","lead_source","crm_stage_changes","verified_orders","cost_records"],"outputs":["source_to_revenue_report","conversion_funnel","cac_when_measurable","attribution_confidence"],"approval_required":["cross_system_data_linkage","external_reporting"],"data_policy":"no_revenue_attribution_without_verified_order_and_method_disclosure"},
+ {"id":"returns_analysis","name":"تحلیل مرجوعی","purpose":"شناسایی علل مرجوعی و الگوهای کیفیت محصول و تحویل","autonomy":"recommend","domain":"quality","inputs":["sales_returns","return_reasons","product_batches","delivery_events"],"outputs":["return_patterns","root_cause_candidates","corrective_actions"],"approval_required":["supplier_claim","product_recall","customer_compensation"],"data_policy":"causal_claims_require_evidence"},
  {"id":"compliance","name":"حریم خصوصی و انطباق","purpose":"کنترل رضایت، مجوز، حداقل‌سازی داده و ثبت ممیزی","autonomy":"guard"}
 ]
+EVALUATION_AGENTS = [
+ {"id":"customer_retention_eval","name":"ارزیابی حفظ مشتری","group":"business_evaluation","purpose":"ارزیابی روند حفظ و ریزش مشتری فقط بر اساس سابقه معتبر خرید، تعامل و شکایت","inputs":["verified_order_history","customer_interactions","complaints","period_definition"],"outputs":["retention_rate","cohort_change","churn_risk_factors","data_completeness"],"data_policy":"no_churn_score_without_sufficient_history"},
+ {"id":"customer_evaluation","name":"ارزیابی جامع مشتری","group":"business_evaluation","purpose":"ارزیابی چندبعدی ارزش، وفاداری، رضایت، تعامل، همکاری، تناسب نیاز و فرصت توسعه","inputs":["verified_customer_metrics","metric_sources","period","tenant_score_profile"],"outputs":["component_scores","weights","evidence","confidence","insufficient_dimensions"],"data_policy":"every_component_requires_source_period_sample_count_and_completeness"},
+ {"id":"customer_experience","name":"ارزیابی تجربه مشتری","group":"business_evaluation","purpose":"تحلیل رضایت، کیفیت خدمت، شکایت و زمان پاسخ بر اساس بازخورد ثبت‌شده","inputs":["verified_feedback","service_cases","response_times","survey_responses"],"outputs":["experience_indicators","recurring_issues","trend","corrective_actions"],"data_policy":"no_satisfaction_inference_without_customer_feedback"},
+ {"id":"procurement_eval","name":"ارزیابی عملکرد خرید","group":"business_evaluation","purpose":"ارزیابی زمان تأمین، کیفیت استعلام، هزینه کل و تحقق نیاز خرید","inputs":["approved_purchase_requests","supplier_quotes","receipts","quality_records"],"outputs":["procurement_kpis","variance_analysis","evidence_gaps"],"data_policy":"no_purchase_or_payment_commitment"},
+ {"id":"demand_eval","name":"ارزیابی پیش‌بینی تقاضا","group":"business_evaluation","purpose":"سنجش دقت پیش‌بینی تقاضا و کیفیت برنامه‌ریزی بازار/کالا","inputs":["historical_sales","forecast_versions","actual_demand","seasonality"],"outputs":["forecast_error","bias","coverage","confidence"],"data_policy":"no_forecast_without_sufficient_history"},
+ {"id":"supplier_eval","name":"ارزیابی عملکرد تأمین‌کننده","group":"business_evaluation","purpose":"ارزیابی کیفیت، تحویل به‌موقع، انطباق و پاسخ‌گویی تأمین‌کننده","inputs":["supplier_quotes","receipts","quality_incidents","delivery_history"],"outputs":["supplier_scorecard","risk_factors","source_completeness"],"data_policy":"unverified_supplier_claims_are_not_facts"},
+ {"id":"business_operations_eval","name":"ارزیابی عملیات کسب‌وکار","group":"business_evaluation","purpose":"پایش گردش‌کارهای بین فروش، موجودی، انبار، توزیع و خدمات","inputs":["workflow_events","service_levels","exceptions","task_history"],"outputs":["process_health","bottlenecks","sla_variance","improvement_candidates"],"data_policy":"recommendations_only_no_unapproved_execution"},
+ {"id":"sales_performance_eval","name":"ارزیابی عملکرد فروش","group":"business_evaluation","purpose":"تحلیل قیف، نرخ تبدیل، زمان چرخه فروش و عملکرد فرصت‌ها","inputs":["sales_opportunities","stage_history","verified_orders","period"],"outputs":["conversion_by_stage","cycle_time","pipeline_quality","evidence"],"data_policy":"revenue_claims_require_verified_orders"},
+ {"id":"marketing_performance_eval","name":"ارزیابی عملکرد بازاریابی","group":"business_evaluation","purpose":"سنجش کمپین، سرنخ، هزینه معتبر، تبدیل و کیفیت انتساب","inputs":["campaign_events","lead_sources","consent_events","verified_conversions","cost_records"],"outputs":["campaign_kpis","funnel","cac_when_measurable","attribution_confidence"],"data_policy":"no_unverified_revenue_or_cac_claims"},
+ {"id":"distribution_performance_eval","name":"ارزیابی عملکرد توزیع","group":"business_evaluation","purpose":"سنجش تکمیل سفارش، دقت آماده‌سازی، تحویل به‌موقع و استثناهای مسیر","inputs":["dispatch_records","delivery_proofs","route_events","service_windows"],"outputs":["on_time_rate","delivery_quality","exceptions","coverage"],"data_policy":"no_delivery_claim_without_carrier_or_customer_evidence"},
+ {"id":"inventory_performance_eval","name":"ارزیابی عملکرد موجودی","group":"business_evaluation","purpose":"سنجش دقت موجودی، گردش، کمبود و موجودی راکد","inputs":["stock_movements","cycle_counts","sales_demand","warehouse_events"],"outputs":["inventory_accuracy","turnover","stockout_signals","slow_movers"],"data_policy":"no_stock_claim_without_reconciled_inventory"},
+ {"id":"workforce_performance_eval","name":"ارزیابی عملکرد نیروی انسانی","group":"business_evaluation","purpose":"تحلیل ظرفیت عملیاتی و انجام وظایف فقط با معیارهای شغلی شفاف و غیرحساس","inputs":["assigned_tasks","verified_completion","role_expectations","workload"],"outputs":["workload_balance","task_sla","capacity_gaps","support_actions"],"data_policy":"no_sensitive_trait_or_personality_scoring"},
+ {"id":"enterprise_performance_eval","name":"ارزیابی عملکرد کل کسب‌وکار","group":"business_evaluation","purpose":"نمای کلان عملکرد فروش، بازاریابی، توزیع، موجودی، خدمات و عملیات","inputs":["verified_domain_kpis","period","metric_definitions","source_registry"],"outputs":["enterprise_scorecard","trend_drivers","data_quality","cross_domain_risks"],"data_policy":"no_composite_score_when_material_domains_are_missing"},
+ {"id":"performance_improvement","name":"مهندسی بهبود عملکرد","group":"business_evaluation","purpose":"تبدیل یافته‌های معتبر به اقدام اصلاحی اولویت‌بندی‌شده و قابل ارزیابی","inputs":["verified_findings","root_cause_evidence","impact_estimates","owner_policies"],"outputs":["improvement_backlog","expected_measurement","owner_approval_requirements"],"data_policy":"recommend_only_no_automatic_high_impact_changes"}
+]
+ALL_AGENTS = AGENTS + EVALUATION_AGENTS
+EVALUATION_WEIGHT_KEYS = (
+ "purchase_value_trend", "loyalty", "satisfaction_feedback", "interaction",
+ "operational_cooperation", "need_product_fit", "development_opportunity"
+)
+DEFAULT_EVALUATION_WEIGHTS = {
+ "purchase_value_trend": 20, "loyalty": 15, "satisfaction_feedback": 15,
+ "interaction": 10, "operational_cooperation": 15, "need_product_fit": 10,
+ "development_opportunity": 15
+}
+DEFAULT_EVALUATION_BANDS = [90, 80, 70, 50]
 STAGES = ["lead","qualified","contact_drafted","need_discovered","offer_drafted","order_pending_confirmation","order_confirmed","picking","ready_to_ship","in_delivery","delivered","settlement_pending","settled","closed"]
 LABELS = {"lead":"سرنخ ثبت‌شده","qualified":"ارزیابی‌شده","contact_drafted":"پیش‌نویس ارتباط آماده","need_discovered":"نیاز مشخص","offer_drafted":"پیشنهاد آماده","order_pending_confirmation":"در انتظار تأیید مشتری","order_confirmed":"سفارش تأییدشده","picking":"آماده‌سازی انبار","ready_to_ship":"آماده ارسال","in_delivery":"در مسیر تحویل","delivered":"تحویل‌شده","settlement_pending":"در انتظار تسویه","settled":"تسویه‌شده","closed":"بسته‌شده"}
 GATES = ["ارسال پیام بیرونی","تخفیف خارج از سیاست","اعطای اعتبار","تأیید سفارش به‌جای مشتری","تعهد خرید","اعزام ناوگان","بازپرداخت یا اصلاح مالی","خروجی اطلاعات مشتریان"]
@@ -33,12 +78,14 @@ class ChatIn(BaseModel):
  phone: str = Field(default="",max_length=50)
  channel: str = Field(default="web",max_length=30)
  conversation_id: Optional[int] = None
+ # Retained for compatibility; staff-supplied values never grant customer consent.
  consent_to_follow_up: bool = False
 class WorkflowIn(BaseModel):
  customer_name: str = Field(min_length=1,max_length=160)
  phone: str = Field(default="",max_length=50)
  need: str = Field(default="",max_length=2000)
  source: str = Field(default="manual",max_length=80)
+ # Retained for compatibility; consent is granted only by the customer token endpoint.
  consent_to_follow_up: bool = False
 class AdvanceIn(BaseModel):
  action: str = Field(min_length=1,max_length=80)
@@ -50,7 +97,7 @@ class DiscoveryIn(BaseModel):
  phone: str = Field(default="",max_length=50)
  need: str = Field(default="",max_length=2000)
  source: str = Field(default="import",max_length=80)
- # None means the source omitted consent; False explicitly withdraws consent.
+ # Importer-supplied values are compatibility-only; only the customer token flow changes consent.
  consent_to_follow_up: Optional[bool] = None
 
 class FollowupIn(BaseModel):
@@ -58,25 +105,42 @@ class FollowupIn(BaseModel):
  due_in_minutes: int = Field(default=1440,ge=0,le=43200)
  channel: str = Field(default="web",min_length=1,max_length=30)
 
+class AgentEvaluationIn(BaseModel):
+ agent_id: str = Field(min_length=2,max_length=80)
+ task_id: Optional[int] = Field(default=None,gt=0)
+ metric: str = Field(min_length=2,max_length=80)
+ expected_value: str = Field(min_length=1,max_length=500)
+ observed_value: str = Field(min_length=1,max_length=500)
+ score: float = Field(ge=0,le=1)
+ notes: str = Field(default="",max_length=1200)
+
+class EvaluationProfileIn(BaseModel):
+ weights: dict[str, float]
+ band_thresholds: list[int] = Field(default_factory=lambda: [90, 80, 70, 50], min_length=4, max_length=4)
+
+class ConsentDecisionIn(BaseModel):
+ token: str = Field(min_length=32,max_length=128)
+ consent: bool
+
 
 def create_router(db,user_from_header):
  router=APIRouter()
+ from .ai_command_center_migration import apply_ai_command_center_migration
  with db() as c:
-  c.executescript("""
-  CREATE TABLE IF NOT EXISTS ai_workflows(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,customer_name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',need TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT 'manual',stage TEXT NOT NULL DEFAULT 'lead',status TEXT NOT NULL DEFAULT 'active',consent_to_follow_up INTEGER NOT NULL DEFAULT 0,human_required INTEGER NOT NULL DEFAULT 0,next_action TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE INDEX IF NOT EXISTS idx_aiwf_tenant_stage ON ai_workflows(tenant_id,stage,status);
-  CREATE TABLE IF NOT EXISTS ai_conversations(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,customer_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',channel TEXT NOT NULL DEFAULT 'web',consent_to_follow_up INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'open',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE TABLE IF NOT EXISTS ai_messages(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,conversation_id INTEGER NOT NULL,role TEXT NOT NULL,content TEXT NOT NULL,intent TEXT NOT NULL DEFAULT 'general',agent_id TEXT NOT NULL DEFAULT 'sales_chat',created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE INDEX IF NOT EXISTS idx_aimsg_conversation ON ai_messages(tenant_id,conversation_id,id);
-  CREATE TABLE IF NOT EXISTS ai_approvals(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER,action TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',requested_by TEXT NOT NULL DEFAULT 'ai',decided_by INTEGER,note TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,decided_at TEXT);
-  CREATE TABLE IF NOT EXISTS ai_audit_events(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,actor_type TEXT NOT NULL,actor_id INTEGER,event_type TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id INTEGER,detail_json TEXT NOT NULL DEFAULT '{}',created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE TABLE IF NOT EXISTS ai_agent_tasks(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,agent_id TEXT NOT NULL,task_type TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',priority INTEGER NOT NULL DEFAULT 50,input_json TEXT NOT NULL DEFAULT '{}',output_json TEXT NOT NULL DEFAULT '{}',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE INDEX IF NOT EXISTS idx_ai_tasks_tenant_status ON ai_agent_tasks(tenant_id,status,priority);
-  CREATE TABLE IF NOT EXISTS ai_followups(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,channel TEXT NOT NULL DEFAULT 'web',status TEXT NOT NULL DEFAULT 'queued',due_at TEXT NOT NULL,draft TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE INDEX IF NOT EXISTS idx_ai_followups_due ON ai_followups(tenant_id,status,due_at);
-  """)
+  apply_ai_command_center_migration(c)
  def audit(c,tid,actor,actor_id,event,entity,eid,detail):
   c.execute("INSERT INTO ai_audit_events(tenant_id,actor_type,actor_id,event_type,entity_type,entity_id,detail_json) VALUES(?,?,?,?,?,?,?)",(tid,actor,actor_id,event,entity,eid,json.dumps(detail,ensure_ascii=False)))
+ def require_approval_authority(c,user):
+  """Fail closed: only an active LEADORA owner/admin may approve high-impact actions."""
+  try:
+   membership=c.execute(
+    "SELECT role,status FROM owner_center_memberships WHERE product_key='LEADORA' AND tenant_id=? AND user_id=?",
+    (user["tenant_id"],user["id"]),
+   ).fetchone()
+  except Exception:
+   raise HTTPException(403,"برای تأیید این اقدام، عضویت مالک معتبر لازم است.")
+  if not membership or membership["status"]!="active" or membership["role"] not in ("owner","admin"):
+   raise HTTPException(403,"فقط مالک یا مدیر فعال LEADORA می‌تواند این اقدام را تأیید کند.")
  def call_live_llm(message,intent,customer_name,history=None):
   """Use a local Ollama model or OpenAI Responses API; never claim external actions."""
   provider=os.getenv("LEADORA_AI_PROVIDER","").strip().lower()
@@ -169,22 +233,71 @@ def create_router(db,user_from_header):
     for row in rows:
      if not (row["phone"] or "").strip() and (row["customer_name"] or "").casefold().strip()==normalized:
       match=row; break
+   consent=0
    if match:
     new_name=name or match["customer_name"]
     new_phone=phone or match["phone"]
     new_need=body.need.strip() or match["need"]
     new_source=source if source not in ("import","manual","unknown") else match["source"]
-    consent=int(body.consent_to_follow_up) if body.consent_to_follow_up is not None else int(match["consent_to_follow_up"])
+    # Neither a staff member nor an importer can grant or withdraw customer consent.
+    # Only the customer-facing one-time-token endpoint may change this state.
+    consent=int(match["consent_to_follow_up"])
     c.execute("UPDATE ai_workflows SET customer_name=?,phone=?,need=?,source=?,consent_to_follow_up=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",
       (new_name,new_phone,new_need,new_source,consent,"ارزیابی سرنخ تکراری/به‌روزشده و تکمیل اطلاعات",match["id"],tid))
     wid=match["id"]; created=False
-    audit(c,tid,"ai",None,"discovery.duplicate_updated","workflow",wid,{"source":source,"phone_match":bool(phone_digits),"consent_updated":body.consent_to_follow_up is not None})
+    audit(c,tid,"ai",None,"discovery.duplicate_updated","workflow",wid,{"source":source,"phone_match":bool(phone_digits),"operator_consent_field_ignored":body.consent_to_follow_up is not None})
    else:
     cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",
-      (tid,name,phone,body.need.strip(),source,int(bool(body.consent_to_follow_up)),"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
+      (tid,name,phone,body.need.strip(),source,0,"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
     wid=cur.lastrowid; created=True
-    audit(c,tid,"ai",None,"discovery.lead_ingested","workflow",wid,{"source":source,"has_phone":bool(phone_digits),"consent_to_follow_up":body.consent_to_follow_up})
-  return {"id":wid,"created":created,"duplicate_detected":not created,"tenant_deduplication":True,"consent_to_follow_up":bool(consent if match else body.consent_to_follow_up),"next_action":"امتیازدهی، تکمیل داده‌های ناقص و پیگیری فقط در صورت رضایت"}
+    audit(c,tid,"ai",None,"discovery.lead_ingested","workflow",wid,{"source":source,"has_phone":bool(phone_digits),"consent_to_follow_up":False,"operator_consent_field_ignored":body.consent_to_follow_up is not None})
+  return {"id":wid,"created":created,"duplicate_detected":not created,"tenant_deduplication":True,"consent_to_follow_up":bool(consent),"next_action":"امتیازدهی، تکمیل داده‌های ناقص و پیگیری فقط پس از تأیید مستقیم مشتری"}
+ @router.post("/api/ai/consent-requests/{workflow_id}")
+ def create_consent_request(workflow_id:int,user=Depends(user_from_header)):
+  """Create a one-time customer decision token; do not grant consent on behalf of the customer."""
+  tid=user["tenant_id"]
+  with db() as c:
+   workflow=c.execute("SELECT id,status FROM ai_workflows WHERE id=? AND tenant_id=?",(workflow_id,tid)).fetchone()
+   if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
+   if workflow["status"]!="active": raise HTTPException(409,"برای فرایند بسته‌شده درخواست رضایت جدید ساخته نمی‌شود.")
+   # Revoke any older pending token so only the newest customer invitation can be used.
+   c.execute("UPDATE ai_consent_requests SET status='revoked',decided_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND workflow_id=? AND status='pending'",
+    (tid,workflow_id))
+   raw_token=secrets.token_urlsafe(32)
+   token_hash=hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+   c.execute("INSERT INTO ai_consent_requests(tenant_id,workflow_id,token_hash,expires_at) VALUES(?,?,?,datetime(CURRENT_TIMESTAMP,'+7 days'))",
+    (tid,workflow_id,token_hash))
+   audit(c,tid,"human",user["id"],"consent.request_created","workflow",workflow_id,{"expires_in_days":7,"token_disclosed_once":True})
+  return {"workflow_id":workflow_id,"consent_token":raw_token,"consent_url":"/ai/consent#"+raw_token,"expires_in_days":7,"send_automatically":False,"note":"پیوند را از کانال امن به خود مشتری بدهید؛ رضایت تا ثبت تصمیم مشتری فعال نمی‌شود."}
+
+ @router.get("/ai/consent",response_class=HTMLResponse)
+ def customer_consent_page():
+  """Minimal public page; the token stays in the URL fragment and is posted in the request body."""
+  return HTMLResponse("""<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>تأیید رضایت پیگیری</title><style>body{font-family:Tahoma,Arial,sans-serif;background:#f2f5fb;color:#18243b;margin:0;padding:24px}.card{max-width:560px;margin:8vh auto;background:white;border:1px solid #dfe6f2;border-radius:16px;padding:24px;line-height:2}button{border:0;border-radius:9px;padding:12px 18px;margin:8px 4px;font:inherit;cursor:pointer;background:#2450a4;color:white}button.no{background:#e8edf7;color:#24334f}button:disabled{opacity:.5}.msg{margin-top:14px;padding:12px;background:#eef3ff;border-radius:9px;white-space:pre-wrap}</style><main class="card"><h2>درخواست رضایت برای پیگیری</h2><p>با انتخاب «موافقت»، اجازه می‌دهید شرکت از کانال انتخاب‌شده برای پیگیری درخواست شما با شما تماس بگیرد. این تصمیم قابل لغو است. هیچ پیام یا تماس خودکاری با این انتخاب ارسال نمی‌شود.</p><p>اگر این درخواست را انتظار نداشتید، هیچ گزینه‌ای را انتخاب نکنید و صفحه را ببندید.</p><button id="yes" onclick="decide(true)">موافقت با پیگیری</button><button id="no" class="no" onclick="decide(false)">عدم موافقت</button><div id="msg" class="msg">در حال بررسی پیوند…</div></main><script>const token=location.hash.slice(1);const msg=document.getElementById('msg');if(!token){msg.textContent='پیوند رضایت ناقص است؛ از فرستنده درخواست پیوند تازه کنید.';document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;}async function decide(consent){document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;try{const r=await fetch('/api/public/ai/consent',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({token,consent})});const d=await r.json();if(!r.ok)throw Error(d.detail||'ثبت تصمیم انجام نشد');msg.textContent=consent?'تصمیم شما ثبت شد. با موافقت شما، امکان پیگیری در محدوده درخواست فراهم است.':'عدم موافقت شما ثبت شد؛ پیگیری بعدی مجاز نیست.';history.replaceState(null,'',location.pathname);}catch(e){msg.textContent=e.message;document.getElementById('yes').disabled=false;document.getElementById('no').disabled=false;}}</script></html>""")
+
+ @router.post("/api/public/ai/consent")
+ def decide_customer_consent(body:ConsentDecisionIn):
+  """Record consent only when the customer presents the one-time token."""
+  token_hash=hashlib.sha256(body.token.encode("utf-8")).hexdigest()
+  with db() as c:
+   request_row=c.execute("SELECT id,tenant_id,workflow_id,status,expires_at,expires_at<=CURRENT_TIMESTAMP AS expired FROM ai_consent_requests WHERE token_hash=?",(token_hash,)).fetchone()
+   if not request_row: raise HTTPException(404,"درخواست رضایت معتبر نیست.")
+   if request_row["status"]!="pending": raise HTTPException(409,"این درخواست رضایت قبلاً تعیین تکلیف شده یا با درخواست جدیدتری جایگزین شده است.")
+   if request_row["expired"]:
+    raise HTTPException(410,"مهلت درخواست رضایت پایان یافته است.")
+   workflow=c.execute("SELECT status FROM ai_workflows WHERE id=? AND tenant_id=?",(request_row["workflow_id"],request_row["tenant_id"])).fetchone()
+   if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
+   if body.consent and workflow["status"]!="active":
+    raise HTTPException(409,"برای فرایند بسته‌شده رضایت پیگیری فعال نمی‌شود.")
+   status="granted" if body.consent else "declined"
+   updated=c.execute("UPDATE ai_consent_requests SET status=?,decided_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending' AND expires_at>CURRENT_TIMESTAMP",
+    (status,request_row["id"]))
+   if updated.rowcount!=1: raise HTTPException(409,"درخواست رضایت هم‌زمان تعیین تکلیف شده یا منقضی است.")
+   c.execute("UPDATE ai_workflows SET consent_to_follow_up=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",
+    (int(body.consent),request_row["workflow_id"],request_row["tenant_id"]))
+   audit(c,request_row["tenant_id"],"customer",None,"consent."+status,"workflow",request_row["workflow_id"],{"consent":bool(body.consent),"one_time_token":True})
+  return {"workflow_id":request_row["workflow_id"],"consent_to_follow_up":bool(body.consent),"status":status,"token_reusable":False}
+
  @router.post("/api/ai/followups")
  def schedule_followup(body:FollowupIn,user=Depends(user_from_header)):
   tid=user["tenant_id"]
@@ -222,9 +335,82 @@ def create_router(db,user_from_header):
     processed.append({"id":r["id"],"status":status,"draft":draft,"sent":False,"reason":reason})
   return {"processed":len(processed),"results":processed,"external_message_sent":False,"note":"متن پیگیری آماده می‌شود؛ ارسال واقعی تا اتصال کانال و فعال‌سازی مجوز ارسال انجام نمی‌شود."}
 
+ @router.get("/api/ai/evaluations/profile")
+ def get_evaluation_profile(user=Depends(user_from_header)):
+  with db() as c:
+   row=c.execute(
+    "SELECT weights_json,band_thresholds_json,version,updated_at,updated_by FROM ai_evaluation_profiles WHERE tenant_id=?",
+    (user["tenant_id"],)
+   ).fetchone()
+  if not row:
+   return {"configured":False,"version":0,"weights":DEFAULT_EVALUATION_WEIGHTS,
+           "band_thresholds":DEFAULT_EVALUATION_BANDS,"defaults_are_proposed":True}
+  return {"configured":True,"version":row["version"],"weights":json.loads(row["weights_json"]),
+          "band_thresholds":json.loads(row["band_thresholds_json"]),
+          "updated_at":row["updated_at"],"updated_by":row["updated_by"],
+          "defaults_are_proposed":False}
+
+ @router.put("/api/ai/evaluations/profile")
+ def update_evaluation_profile(body:EvaluationProfileIn,user=Depends(user_from_header)):
+  if set(body.weights) != set(EVALUATION_WEIGHT_KEYS):
+   raise HTTPException(422,"وزن‌ها باید دقیقاً شامل هفت بُعد استاندارد ارزیابی مشتری باشند.")
+  weights={key:float(body.weights[key]) for key in EVALUATION_WEIGHT_KEYS}
+  if any(not math.isfinite(value) or value<0 or value>100 for value in weights.values()):
+   raise HTTPException(422,"هر وزن باید عددی معتبر بین صفر تا صد باشد.")
+  if abs(sum(weights.values())-100)>0.001:
+   raise HTTPException(422,"مجموع وزن‌ها باید دقیقاً ۱۰۰ باشد.")
+  bands=body.band_thresholds
+  if any(value<0 or value>100 for value in bands) or bands != sorted(bands,reverse=True) or len(set(bands))!=4:
+   raise HTTPException(422,"آستانه‌ها باید چهار عدد یکتا بین صفر تا صد و به ترتیب نزولی باشند.")
+  with db() as c:
+   require_approval_authority(c,user)
+   current=c.execute("SELECT version FROM ai_evaluation_profiles WHERE tenant_id=?",(user["tenant_id"],)).fetchone()
+   version=int(current["version"])+1 if current else 1
+   c.execute("""INSERT INTO ai_evaluation_profiles
+    (tenant_id,weights_json,band_thresholds_json,version,updated_by)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(tenant_id) DO UPDATE SET weights_json=excluded.weights_json,
+    band_thresholds_json=excluded.band_thresholds_json,version=excluded.version,
+    updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP""",
+    (user["tenant_id"],json.dumps(weights,sort_keys=True),json.dumps(bands),version,user["id"]))
+   audit(c,user["tenant_id"],"human",user["id"],"evaluation.profile.updated","evaluation_profile",None,
+         {"version":version,"weights":weights,"band_thresholds":bands})
+  return {"configured":True,"version":version,"weights":weights,"band_thresholds":bands,
+          "defaults_are_proposed":False,"message":"تنظیمات ارزیابی فقط برای همین شرکت ذخیره شد؛ امتیاز نهایی بدون داده کافی تولید نمی‌شود."}
+
  @router.get("/api/ai/agents")
  def agents(user=Depends(user_from_header)):
-  return {"product":"LEADORA","separate_from_ARIANA":True,"command_center":"AI Command Center","agents":AGENTS,"human_approval_gates":GATES,"external_side_effects_require_integrations":True}
+  return {"product":"LEADORA","separate_from_ARIANA":True,"command_center":"AI Command Center","agents":ALL_AGENTS,"evaluation_agents":EVALUATION_AGENTS,"human_approval_gates":GATES,"external_side_effects_require_integrations":True}
+ @router.post("/api/ai/agent-evaluations",status_code=201)
+ def create_agent_evaluation(body:AgentEvaluationIn,user=Depends(user_from_header)):
+  """Record an observed evaluation; this is audit data, not automatic model training."""
+  known={agent["id"] for agent in ALL_AGENTS}
+  if body.agent_id not in known:
+   raise HTTPException(422,"شناسه عامل هوش مصنوعی ثبت نشده است.")
+  tid=user["tenant_id"]
+  with db() as c:
+   if body.task_id is not None:
+    task=c.execute("SELECT id,agent_id FROM ai_agent_tasks WHERE id=? AND tenant_id=?",(body.task_id,tid)).fetchone()
+    if not task:
+     raise HTTPException(404,"وظیفه پیدا نشد یا متعلق به این شرکت نیست.")
+    if task["agent_id"]!=body.agent_id:
+     raise HTTPException(422,"عامل ارزیابی با عامل وظیفه یکسان نیست.")
+   cur=c.execute("""INSERT INTO ai_agent_evaluations
+    (tenant_id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_by)
+    VALUES(?,?,?,?,?,?,?,?,?)""",
+    (tid,body.agent_id,body.task_id,body.metric.strip(),body.expected_value.strip(),
+     body.observed_value.strip(),body.score,body.notes.strip(),user["id"]))
+   row=c.execute("SELECT id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_at FROM ai_agent_evaluations WHERE id=? AND tenant_id=?",(cur.lastrowid,tid)).fetchone()
+   audit(c,tid,"human",user["id"],"agent.evaluation.recorded","agent_evaluation",cur.lastrowid,{"agent_id":body.agent_id,"metric":body.metric,"score":body.score,"model_training":False})
+  return {**dict(row),"training_data":False,"message":"ارزیابی ثبت شد؛ این رکورد به‌تنهایی مدل را آموزش یا تغییر نمی‌دهد."}
+
+ @router.get("/api/ai/agent-evaluations")
+ def list_agent_evaluations(agent_id:Optional[str]=None,user=Depends(user_from_header)):
+  tid=user["tenant_id"]
+  with db() as c:
+   rows=c.execute("SELECT id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_at FROM ai_agent_evaluations WHERE tenant_id=?"+(" AND agent_id=?" if agent_id else "")+" ORDER BY id DESC LIMIT 200",(tid,agent_id) if agent_id else (tid,)).fetchall()
+  return {"scope":"tenant","items":[{**dict(row),"training_data":False} for row in rows]}
+
  @router.get("/api/ai/command-center")
  def dashboard(user=Depends(user_from_header)):
   tid=user["tenant_id"]
@@ -241,7 +427,7 @@ def create_router(db,user_from_header):
  def create_workflow(body:WorkflowIn,user=Depends(user_from_header)):
   tid=user["tenant_id"]
   with db() as c:
-   cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",(tid,body.customer_name.strip(),body.phone.strip(),body.need.strip(),body.source.strip(),int(body.consent_to_follow_up),"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"))
+   cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",(tid,body.customer_name.strip(),body.phone.strip(),body.need.strip(),body.source.strip(),0,"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"))
    wid=cur.lastrowid
    audit(c,tid,"human",user["id"],"workflow.created","workflow",wid,{"stage":"lead"})
   return {"id":wid,"stage":"lead","stage_label":LABELS["lead"],"status":"active","next_action":"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"}
@@ -265,12 +451,22 @@ def create_router(db,user_from_header):
     raise HTTPException(409,"ترتیب فرایند رعایت نشده است؛ مرحله فعلی: "+LABELS.get(row["stage"],row["stage"]))
    if body.action=="draft_contact" and not row["consent_to_follow_up"]:
     raise HTTPException(409,"پیش‌نویس تماس تا ثبت رضایت مشتری مجاز نیست.")
-   if body.action in ("confirm_order","start_delivery","mark_settled") and not body.approved:
-    raise HTTPException(409,"این اقدام نیازمند تأیید صریح انسانی است.")
-   c.execute("UPDATE ai_workflows SET stage=?,human_required=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(stage,int(human),next_action,workflow_id,tid))
-   if human: c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
+   # These transitions represent external facts, not an owner's permission.
+   # Never let an internal approval impersonate customer consent, carrier dispatch,
+   # or verified payment evidence. Those integrations are not connected yet.
+   blocked_external_facts={
+    "confirm_order":"تأیید سفارش باید از خود مشتری و از مسیر ثبت‌شده دریافت شود؛ تأیید مالک جایگزین رضایت مشتری نیست.",
+    "start_delivery":"شروع ارسال فقط پس از اتصال شرکت حمل و دریافت شناسه معتبر اعزام قابل ثبت است.",
+    "mark_settled":"تسویه فقط پس از تطبیق رسید معتبر یا پاسخ تأییدشده درگاه/بانک قابل ثبت است."
+   }
+   if body.action in blocked_external_facts:
+    raise HTTPException(409,blocked_external_facts[body.action])
+   human_required=human
+   c.execute("UPDATE ai_workflows SET stage=?,human_required=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(stage,int(human_required),next_action,workflow_id,tid))
+   if human:
+    c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
    audit(c,tid,"human" if body.approved else "ai",user["id"] if body.approved else None,"workflow.advanced","workflow",workflow_id,{"action":body.action,"stage":stage,"approved":body.approved})
-  return {"id":workflow_id,"stage":stage,"stage_label":LABELS[stage],"human_required":human,"next_action":next_action,"external_action_executed":False}
+  return {"id":workflow_id,"stage":stage,"stage_label":LABELS[stage],"human_required":human_required,"next_action":next_action,"external_action_executed":False}
  @router.get("/api/ai/approvals")
  def approvals(user=Depends(user_from_header)):
   with db() as c: rows=c.execute("SELECT id,workflow_id,action,status,note,created_at FROM ai_approvals WHERE tenant_id=? ORDER BY id DESC LIMIT 200",(user["tenant_id"],)).fetchall()
@@ -278,6 +474,7 @@ def create_router(db,user_from_header):
  @router.post("/api/ai/approvals/{approval_id}/decide")
  def decide(approval_id:int,body:AdvanceIn,user=Depends(user_from_header)):
   with db() as c:
+   require_approval_authority(c,user)
    row=c.execute("SELECT * FROM ai_approvals WHERE id=? AND tenant_id=?",(approval_id,user["tenant_id"])).fetchone()
    if not row: raise HTTPException(404,"درخواست تأیید یافت نشد.")
    if row["status"]!="pending": raise HTTPException(409,"درخواست قبلاً تعیین تکلیف شده است.")
@@ -294,11 +491,11 @@ def create_router(db,user_from_header):
   with db() as c:
    cid=body.conversation_id
    if cid is None:
-    cur=c.execute("INSERT INTO ai_conversations(tenant_id,customer_name,phone,channel,consent_to_follow_up) VALUES(?,?,?,?,?)",(tid,body.customer_name.strip(),body.phone.strip(),body.channel.strip(),int(body.consent_to_follow_up))); cid=cur.lastrowid
+    cur=c.execute("INSERT INTO ai_conversations(tenant_id,customer_name,phone,channel,consent_to_follow_up) VALUES(?,?,?,?,?)",(tid,body.customer_name.strip(),body.phone.strip(),body.channel.strip(),0)); cid=cur.lastrowid
    else:
     exists=c.execute("SELECT id FROM ai_conversations WHERE id=? AND tenant_id=?",(cid,tid)).fetchone()
     if not exists: raise HTTPException(404,"گفت‌وگو یافت نشد.")
-    if body.consent_to_follow_up: c.execute("UPDATE ai_conversations SET consent_to_follow_up=1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(cid,tid))
+    # A tenant operator cannot grant customer consent by setting a request-body flag.
    prior=[{"role":r["role"],"content":r["content"]} for r in c.execute("SELECT role,content FROM ai_messages WHERE tenant_id=? AND conversation_id=? ORDER BY id DESC LIMIT 8",(tid,cid)).fetchall()][::-1]
    c.execute("INSERT INTO ai_messages(tenant_id,conversation_id,role,content,intent,agent_id) VALUES(?,?, 'customer', ?, ?, 'sales_chat')",(tid,cid,msg,intent))
    answer=call_live_llm(msg,intent,body.customer_name,prior)
@@ -306,8 +503,9 @@ def create_router(db,user_from_header):
    if not answer: answer=reply(msg,intent,body.customer_name)
    c.execute("INSERT INTO ai_messages(tenant_id,conversation_id,role,content,intent,agent_id) VALUES(?,?, 'assistant', ?, ?, 'sales_chat')",(tid,cid,answer,intent))
    audit(c,tid,"ai",None,"chat.responded","conversation",cid,{"intent":intent,"channel":body.channel})
+   consent_row=c.execute("SELECT consent_to_follow_up FROM ai_conversations WHERE id=? AND tenant_id=?",(cid,tid)).fetchone()
    if handoff: c.execute("INSERT INTO ai_approvals(tenant_id,action,status,requested_by,note) VALUES(?,?,'pending','ai',?)",(tid,"human_handoff",f"گفت‌وگوی {cid}: ارجاع انسانی، قصد={intent}"))
-  return {"conversation_id":cid,"intent":intent,"agent":"sales_chat","reply":answer,"handoff_required":handoff,"automation":{"live_llm":llm_used,"external_message_sent":False,"consent_to_follow_up":body.consent_to_follow_up}}
+  return {"conversation_id":cid,"intent":intent,"agent":"sales_chat","reply":answer,"handoff_required":handoff,"automation":{"live_llm":llm_used,"external_message_sent":False,"consent_to_follow_up":bool(consent_row["consent_to_follow_up"])}}
  @router.get("/api/ai/chat/{conversation_id}")
  def history(conversation_id:int,user=Depends(user_from_header)):
   with db() as c:
@@ -333,7 +531,7 @@ def create_router(db,user_from_header):
     spec=plan.get(w["stage"])
     if not spec: continue
     agent,task_type,priority=spec
-    exists=c.execute("SELECT id FROM ai_agent_tasks WHERE tenant_id=? AND workflow_id=? AND task_type=? AND status IN ('queued','blocked','needs_human')",(tid,w["id"],task_type)).fetchone()
+    exists=c.execute("SELECT id FROM ai_agent_tasks WHERE tenant_id=? AND workflow_id=? AND task_type=? AND status!='failed'",(tid,w["id"],task_type)).fetchone()
     if exists: continue
     cur=c.execute("INSERT INTO ai_agent_tasks(tenant_id,workflow_id,agent_id,task_type,priority,input_json) VALUES(?,?,?,?,?,?)",(tid,w["id"],agent,task_type,priority,json.dumps({"stage":w["stage"],"customer_name":w["customer_name"],"need":w["need"],"consent_to_follow_up":bool(w["consent_to_follow_up"])},ensure_ascii=False)))
     created.append(cur.lastrowid)
