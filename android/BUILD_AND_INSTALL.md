@@ -12,7 +12,7 @@ The GitHub Actions workflow at `.github/workflows/android-apk.yml` builds the de
 
 ## Current implementation limits
 
-This first Android package is a WebView client for `https://leadora-web-production.up.railway.app/`. It requires internet access and shares business data with the web application. It is not an offline-first native application. The CI artifact is debug-signed for testing; a production release requires a protected signing key and GitHub Actions secrets.
+This first Android package is a WebView client. Its HTTPS base URL is build-time configurable with `LEADORA_BASE_URL`; if omitted, it defaults to `https://leadora-web-production.up.railway.app/`. It requires internet access and shares business data with the web application. It is not an offline-first native application. Pull-request CI compiles against `https://example.invalid/` and does not publish an APK artifact or GitHub release. The main-branch test build is debug-signed and points at the current production URL; it is for testing only. A production release requires a protected signing key and GitHub Actions secrets.
 
 
 ## Signed commercial release workflow
@@ -30,4 +30,4 @@ Generate and retain the signing key securely outside the repository; never commi
 
 After setting the secrets, open Actions → Build signed LEADORA Android release → Run workflow, supply a new release tag and name, and verify the release APK checksum. The current assistant session cannot create or retrieve the owner's private signing key or configure GitHub secrets, so a commercial signature cannot be produced until the repository owner supplies these secrets.
 
-The release workflow proves the APK signature cryptographically in CI, but a real-device install, upgrade, login, tenant isolation and end-to-end business acceptance still require a physical Android device and owner/operator acceptance.
+Before using a commercial APK, set `LEADORA_BASE_URL` to the verified production endpoint at build time and confirm that endpoint runs the exact approved release commit. The release workflow proves the APK signature cryptographically in CI, but a real-device install, upgrade, login, tenant isolation and end-to-end business acceptance still require a physical Android device and owner/operator acceptance. No staging endpoint has been verified in this repository yet.
