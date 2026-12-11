@@ -40,6 +40,35 @@ def test_owner_profile_requires_product_tenant_membership(owner_client, monkeypa
     assert wrong_tenant.status_code == 403
 
 
+def test_auditor_role_is_read_only_in_owner_center(owner_client):
+    client, main, _ = owner_client
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 1, 9002, "auditor", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9002, "tenant_id": 1}
+
+    profile = client.get("/api/owner-center/profile")
+    assert profile.status_code == 200
+    assert profile.json()["role"] == "auditor"
+    assert "audit.read" in profile.json()["capabilities"]
+    assert "modules.manage" not in profile.json()["capabilities"]
+
+    assert client.get("/api/owner-center/modules").status_code == 200
+    assert client.get("/api/owner-center/revenue-engines").status_code == 200
+    assert client.get("/api/owner-center/audit").status_code == 200
+    assert client.get("/api/ai-command-center/findings").status_code == 200
+
+    create_module = client.post("/api/owner-center/modules", json={
+        "module_key": "auditor-write-test",
+        "name": "نباید ثبت شود",
+        "dependencies": []
+    })
+    assert create_module.status_code == 403
+
+    analysis = client.post("/api/ai-command-center/analyze", json={})
+    assert analysis.status_code == 403
+
+
 def test_suspended_owner_membership_is_denied(owner_client):
     client, main, _ = owner_client
     with main.db() as conn:
