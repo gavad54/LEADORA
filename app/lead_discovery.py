@@ -141,7 +141,7 @@ def _search_tavily(query, limit):
 
 def _normalize_match_text(value):
     value = _clean(value).casefold()
-    return re.sub(r"\\s+", " ", re.sub(r"[^\\w\\u0600-\\u06FF]+", " ", value)).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\u0600-\u06FF]+", " ", value)).strip()
 
 
 def _score_discovered_lead(lead, profile, profile_version):
