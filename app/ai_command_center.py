@@ -63,6 +63,7 @@ class FollowupIn(BaseModel):
  channel: str = Field(default="web",min_length=1,max_length=30)
 
 class ConsentDecisionIn(BaseModel):
+ token: str = Field(min_length=32,max_length=128)
  consent: bool
 
 
@@ -259,12 +260,10 @@ def create_router(db,user_from_header):
    audit(c,tid,"human",user["id"],"consent.request_created","workflow",workflow_id,{"expires_in_days":7,"token_disclosed_once":True})
   return {"workflow_id":workflow_id,"consent_token":raw_token,"expires_in_days":7,"send_automatically":False,"note":"توکن را فقط از مسیر امن به خود مشتری بدهید؛ رضایت تا ثبت تصمیم مشتری فعال نمی‌شود."}
 
- @router.post("/api/public/ai/consent/{token}")
- def decide_customer_consent(token:str,body:ConsentDecisionIn):
+ @router.post("/api/public/ai/consent")
+ def decide_customer_consent(body:ConsentDecisionIn):
   """Record consent only when the customer presents the one-time token."""
-  if len(token)>128 or not token:
-   raise HTTPException(404,"درخواست رضایت معتبر نیست.")
-  token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest()
+  token_hash=hashlib.sha256(body.token.encode("utf-8")).hexdigest()
   with db() as c:
    request_row=c.execute("SELECT id,tenant_id,workflow_id,status,expires_at,expires_at<=CURRENT_TIMESTAMP AS expired FROM ai_consent_requests WHERE token_hash=?",(token_hash,)).fetchone()
    if not request_row: raise HTTPException(404,"درخواست رضایت معتبر نیست.")
