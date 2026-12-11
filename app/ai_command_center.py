@@ -35,12 +35,14 @@ class ChatIn(BaseModel):
  phone: str = Field(default="",max_length=50)
  channel: str = Field(default="web",max_length=30)
  conversation_id: Optional[int] = None
+ # Retained for compatibility; staff-supplied values never grant customer consent.
  consent_to_follow_up: bool = False
 class WorkflowIn(BaseModel):
  customer_name: str = Field(min_length=1,max_length=160)
  phone: str = Field(default="",max_length=50)
  need: str = Field(default="",max_length=2000)
  source: str = Field(default="manual",max_length=80)
+ # Retained for compatibility; consent is granted only by the customer token endpoint.
  consent_to_follow_up: bool = False
 class AdvanceIn(BaseModel):
  action: str = Field(min_length=1,max_length=80)
@@ -52,7 +54,7 @@ class DiscoveryIn(BaseModel):
  phone: str = Field(default="",max_length=50)
  need: str = Field(default="",max_length=2000)
  source: str = Field(default="import",max_length=80)
- # None means the source omitted consent; False explicitly withdraws consent.
+ # True is never trusted from an importer; False explicitly withdraws consent; None preserves state.
  consent_to_follow_up: Optional[bool] = None
 
 class FollowupIn(BaseModel):
@@ -218,6 +220,9 @@ def create_router(db,user_from_header):
    workflow=c.execute("SELECT id,status FROM ai_workflows WHERE id=? AND tenant_id=?",(workflow_id,tid)).fetchone()
    if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
    if workflow["status"]!="active": raise HTTPException(409,"برای فرایند بسته‌شده درخواست رضایت جدید ساخته نمی‌شود.")
+   # Revoke any older pending token so only the newest customer invitation can be used.
+   c.execute("UPDATE ai_consent_requests SET status='revoked',decided_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND workflow_id=? AND status='pending'",
+    (tid,workflow_id))
    raw_token=secrets.token_urlsafe(32)
    token_hash=hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
    c.execute("INSERT INTO ai_consent_requests(tenant_id,workflow_id,token_hash,expires_at) VALUES(?,?,?,datetime(CURRENT_TIMESTAMP,'+7 days'))",
@@ -232,10 +237,10 @@ def create_router(db,user_from_header):
    raise HTTPException(404,"درخواست رضایت معتبر نیست.")
   token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest()
   with db() as c:
-   request_row=c.execute("SELECT id,tenant_id,workflow_id,status,expires_at FROM ai_consent_requests WHERE token_hash=?",(token_hash,)).fetchone()
+   request_row=c.execute("SELECT id,tenant_id,workflow_id,status,expires_at,expires_at<=CURRENT_TIMESTAMP AS expired FROM ai_consent_requests WHERE token_hash=?",(token_hash,)).fetchone()
    if not request_row: raise HTTPException(404,"درخواست رضایت معتبر نیست.")
-   if request_row["status"]!="pending": raise HTTPException(409,"این درخواست رضایت قبلاً تعیین تکلیف شده است.")
-   if request_row["expires_at"]<=__import__('datetime').datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"):
+   if request_row["status"]!="pending": raise HTTPException(409,"این درخواست رضایت قبلاً تعیین تکلیف شده یا با درخواست جدیدتری جایگزین شده است.")
+   if request_row["expired"]:
     raise HTTPException(410,"مهلت درخواست رضایت پایان یافته است.")
    workflow=c.execute("SELECT status FROM ai_workflows WHERE id=? AND tenant_id=?",(request_row["workflow_id"],request_row["tenant_id"])).fetchone()
    if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
