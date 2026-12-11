@@ -245,3 +245,81 @@ def test_observability_is_authenticated_and_tenant_isolated():
     assert other.json()["workflows"]["total"] == 0
     assert "shipping" in own.json()["integrations"]
     assert own.json()["integrations"]["shipping"] == "not_connected"
+
+
+def test_high_impact_workflow_approvals_require_active_leadora_owner_or_admin():
+    from app import main
+    from app.owner_center_migration import apply_owner_center_migration
+    from app.owner_membership import set_owner_membership
+
+    c = TestClient(app)
+    suffix = str(os.getpid()) + "-approval-rbac"
+    h = _workspace(c, suffix)
+    email = "ai-" + suffix + "@example.com"
+    with main.db() as conn:
+        account = conn.execute(
+            "SELECT id,tenant_id FROM users WHERE email=?", (email,)
+        ).fetchone()
+        assert account is not None
+        user_id, tenant_id = int(account["id"]), int(account["tenant_id"])
+        apply_owner_center_migration(conn)
+
+    wf = c.post("/api/ai/workflows", headers=h, json={
+        "customer_name": "Approval buyer", "need": "confirmed order",
+        "source": "manual", "consent_to_follow_up": False
+    })
+    assert wf.status_code == 200, wf.text
+    workflow_id = wf.json()["id"]
+    with main.db() as conn:
+        conn.execute(
+            "UPDATE ai_workflows SET stage='order_pending_confirmation' WHERE id=? AND tenant_id=?",
+            (workflow_id, tenant_id),
+        )
+        pending_id = conn.execute(
+            "INSERT INTO ai_approvals(tenant_id,workflow_id,action,status) VALUES(?,?,?,'pending')",
+            (tenant_id, workflow_id, "manual_test_approval"),
+        ).lastrowid
+
+    # A normal tenant user cannot self-assert approval through the request body.
+    denied_advance = c.post(
+        f"/api/ai/workflows/{workflow_id}/advance", headers=h,
+        json={"action": "confirm_order", "approved": True, "note": "client asserted approval"},
+    )
+    assert denied_advance.status_code == 403, denied_advance.text
+    denied_decision = c.post(
+        f"/api/ai/approvals/{pending_id}/decide", headers=h,
+        json={"action": "decide", "approved": True, "note": "client asserted approval"},
+    )
+    assert denied_decision.status_code == 403, denied_decision.text
+    with main.db() as conn:
+        stage = conn.execute(
+            "SELECT stage FROM ai_workflows WHERE id=? AND tenant_id=?", (workflow_id, tenant_id)
+        ).fetchone()["stage"]
+        approval_status = conn.execute(
+            "SELECT status FROM ai_approvals WHERE id=? AND tenant_id=?", (pending_id, tenant_id)
+        ).fetchone()["status"]
+    assert stage == "order_pending_confirmation"
+    assert approval_status == "pending"
+
+    # Explicit, active tenant-scoped owner membership grants the approval capability.
+    with main.db() as conn:
+        set_owner_membership(conn, tenant_id, user_id, "owner", "active")
+    allowed_advance = c.post(
+        f"/api/ai/workflows/{workflow_id}/advance", headers=h,
+        json={"action": "confirm_order", "approved": True, "note": "owner approved"},
+    )
+    assert allowed_advance.status_code == 200, allowed_advance.text
+    with main.db() as conn:
+        approved = conn.execute(
+            "SELECT status,decided_by FROM ai_approvals WHERE tenant_id=? AND workflow_id=? AND action='confirm_order'",
+            (tenant_id, workflow_id),
+        ).fetchone()
+    assert approved["status"] == "approved"
+    assert approved["decided_by"] == user_id
+
+    allowed_decision = c.post(
+        f"/api/ai/approvals/{pending_id}/decide", headers=h,
+        json={"action": "decide", "approved": True, "note": "owner reviewed"},
+    )
+    assert allowed_decision.status_code == 200, allowed_decision.text
+    assert allowed_decision.json()["status"] == "approved"
