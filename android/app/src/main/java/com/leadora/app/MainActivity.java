@@ -16,7 +16,8 @@ import android.content.Intent;
 import android.net.Uri;
 
 public class MainActivity extends Activity {
-    private static final String HOME = "https://leadora-web-production.up.railway.app/";
+    private static final String HOME = BuildConfig.LEADORA_BASE_URL;
+    private static final String HOME_HOST = Uri.parse(HOME).getHost();
     private WebView web;
     private LinearLayout offline;
 
@@ -82,7 +83,7 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost();
-                if ("leadora-web-production.up.railway.app".equalsIgnoreCase(host)) return false;
+                if ("https".equalsIgnoreCase(uri.getScheme()) && HOME_HOST != null && HOME_HOST.equalsIgnoreCase(host)) return false;
                 if ("https".equalsIgnoreCase(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) { }
                     return true;
