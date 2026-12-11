@@ -1940,13 +1940,19 @@ def owner_center_ai_analyze(user=Depends(user_from_header)):
     with db() as c:
         modules=c.execute("SELECT module_key,status,dependencies_json FROM owner_center_modules WHERE tenant_id=?",(tid,)).fetchall()
         engines=c.execute("SELECT engine_key,status,linked_modules_json FROM owner_center_revenue_engines WHERE tenant_id=?",(tid,)).fetchall()
-        keys={x["module_key"] for x in modules}
+        module_status={x["module_key"]:x["status"] for x in modules}
         for m in modules:
             for dep in json.loads(m["dependencies_json"] or "[]"):
-                if dep not in keys: findings.append(("medium","dependency","module",m["module_key"],{"dependency":dep},"وابستگی ثبت‌شده وجود ندارد: "+dep,"ابتدا ماژول وابسته را ثبت یا manifest را اصلاح کنید."))
+                if dep not in module_status:
+                    findings.append(("medium","dependency","module",m["module_key"],{"dependency":dep,"dependency_status":"missing"},"وابستگی ثبت‌شده وجود ندارد: "+dep,"ابتدا ماژول وابسته را ثبت یا manifest را اصلاح کنید."))
+                elif module_status[dep] != "enabled":
+                    findings.append(("medium","dependency","module",m["module_key"],{"dependency":dep,"dependency_status":module_status[dep]},"وابستگی ثبت شده اما فعال نیست: "+dep,"ابتدا وابستگی را اعتبارسنجی و با تأیید مالک فعال کنید."))
         for e in engines:
             for dep in json.loads(e["linked_modules_json"] or "[]"):
-                if dep not in keys: findings.append(("high","revenue_dependency","revenue_engine",e["engine_key"],{"module":dep},"ماژول مرتبط وجود ندارد: "+dep,"ارتباط را اصلاح کنید و موتور را فعال نکنید."))
+                if dep not in module_status:
+                    findings.append(("high","revenue_dependency","revenue_engine",e["engine_key"],{"module":dep,"module_status":"missing"},"ماژول مرتبط وجود ندارد: "+dep,"ارتباط را اصلاح کنید و موتور را فعال نکنید."))
+                elif module_status[dep] != "enabled":
+                    findings.append(("high","revenue_dependency","revenue_engine",e["engine_key"],{"module":dep,"module_status":module_status[dep]},"ماژول مرتبط فعال نیست: "+dep,"ابتدا ماژول را اعتبارسنجی و با تأیید مالک فعال کنید؛ موتور درآمدی را فعال نکنید."))
         for f in findings:
             c.execute("INSERT INTO owner_center_ai_findings(tenant_id,severity,category,target_type,target_key,evidence_json,root_cause,proposed_fix) VALUES(?,?,?,?,?,?,?,?)",
               (tid,f[0],f[1],f[2],f[3],json.dumps(f[4],ensure_ascii=False),f[5],f[6]))
