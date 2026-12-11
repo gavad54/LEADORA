@@ -106,3 +106,9 @@ def test_lead_scoring_requires_profile_and_rejects_empty_profile(monkeypatch):
         "industry": "", "markets": [], "keywords": [], "target_types": []
     })
     assert invalid.status_code == 422
+
+
+def test_normalize_match_text_preserves_unicode_words_and_separates_punctuation():
+    from app.lead_discovery import _normalize_match_text
+
+    assert _normalize_match_text("  Industrial-Pumps / آب  ") == "industrial pumps آب"
