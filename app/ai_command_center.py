@@ -55,7 +55,7 @@ class DiscoveryIn(BaseModel):
  phone: str = Field(default="",max_length=50)
  need: str = Field(default="",max_length=2000)
  source: str = Field(default="import",max_length=80)
- # True is never trusted from an importer; False explicitly withdraws consent; None preserves state.
+ # Importer-supplied values are compatibility-only; only the customer token flow changes consent.
  consent_to_follow_up: Optional[bool] = None
 
 class FollowupIn(BaseModel):
@@ -244,7 +244,7 @@ def create_router(db,user_from_header):
     cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",
       (tid,name,phone,body.need.strip(),source,0,"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
     wid=cur.lastrowid; created=True
-    audit(c,tid,"ai",None,"discovery.lead_ingested","workflow",wid,{"source":source,"has_phone":bool(phone_digits),"consent_to_follow_up":body.consent_to_follow_up})
+    audit(c,tid,"ai",None,"discovery.lead_ingested","workflow",wid,{"source":source,"has_phone":bool(phone_digits),"consent_to_follow_up":False,"operator_consent_field_ignored":body.consent_to_follow_up is not None})
   return {"id":wid,"created":created,"duplicate_detected":not created,"tenant_deduplication":True,"consent_to_follow_up":bool(consent),"next_action":"امتیازدهی، تکمیل داده‌های ناقص و پیگیری فقط پس از تأیید مستقیم مشتری"}
  @router.post("/api/ai/consent-requests/{workflow_id}")
  def create_consent_request(workflow_id:int,user=Depends(user_from_header)):
