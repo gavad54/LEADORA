@@ -148,3 +148,19 @@ def test_tenant_json_restore_rejects_schema_drift_and_never_overwrites(tmp_path)
     with pytest.raises(FileExistsError):
         restore_encrypted_json_backup(valid_backup, target, key, 17)
     assert target.read_text(encoding="utf-8") == "keep-existing"
+
+def test_failed_backup_write_removes_partial_artifact(tmp_path, monkeypatch):
+    import app.backup_restore as backup_restore
+
+    source = tmp_path / "source.sqlite"
+    backup = tmp_path / "failed-backup.enc"
+    make_database(source)
+
+    def fail_fsync(_fd):
+        raise OSError("simulated storage failure")
+
+    monkeypatch.setattr(backup_restore.os, "fsync", fail_fsync)
+    with pytest.raises(OSError, match="simulated storage failure"):
+        create_encrypted_backup(source, backup, Fernet.generate_key())
+    assert not backup.exists()
+
