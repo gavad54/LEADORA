@@ -1,6 +1,7 @@
 """Tenant-isolated AI command center and lead-to-cash workflow foundation for LEADORA."""
 import hashlib
 import json
+import math
 import os
 import secrets
 import urllib.request
@@ -57,6 +58,16 @@ EVALUATION_AGENTS = [
  {"id":"performance_improvement","name":"مهندسی بهبود عملکرد","group":"business_evaluation","purpose":"تبدیل یافته‌های معتبر به اقدام اصلاحی اولویت‌بندی‌شده و قابل ارزیابی","inputs":["verified_findings","root_cause_evidence","impact_estimates","owner_policies"],"outputs":["improvement_backlog","expected_measurement","owner_approval_requirements"],"data_policy":"recommend_only_no_automatic_high_impact_changes"}
 ]
 ALL_AGENTS = AGENTS + EVALUATION_AGENTS
+EVALUATION_WEIGHT_KEYS = (
+ "purchase_value_trend", "loyalty", "satisfaction_feedback", "interaction",
+ "operational_cooperation", "need_product_fit", "development_opportunity"
+)
+DEFAULT_EVALUATION_WEIGHTS = {
+ "purchase_value_trend": 20, "loyalty": 15, "satisfaction_feedback": 15,
+ "interaction": 10, "operational_cooperation": 15, "need_product_fit": 10,
+ "development_opportunity": 15
+}
+DEFAULT_EVALUATION_BANDS = [90, 80, 70, 50]
 STAGES = ["lead","qualified","contact_drafted","need_discovered","offer_drafted","order_pending_confirmation","order_confirmed","picking","ready_to_ship","in_delivery","delivered","settlement_pending","settled","closed"]
 LABELS = {"lead":"سرنخ ثبت‌شده","qualified":"ارزیابی‌شده","contact_drafted":"پیش‌نویس ارتباط آماده","need_discovered":"نیاز مشخص","offer_drafted":"پیشنهاد آماده","order_pending_confirmation":"در انتظار تأیید مشتری","order_confirmed":"سفارش تأییدشده","picking":"آماده‌سازی انبار","ready_to_ship":"آماده ارسال","in_delivery":"در مسیر تحویل","delivered":"تحویل‌شده","settlement_pending":"در انتظار تسویه","settled":"تسویه‌شده","closed":"بسته‌شده"}
 GATES = ["ارسال پیام بیرونی","تخفیف خارج از سیاست","اعطای اعتبار","تأیید سفارش به‌جای مشتری","تعهد خرید","اعزام ناوگان","بازپرداخت یا اصلاح مالی","خروجی اطلاعات مشتریان"]
@@ -102,6 +113,10 @@ class AgentEvaluationIn(BaseModel):
  observed_value: str = Field(min_length=1,max_length=500)
  score: float = Field(ge=0,le=1)
  notes: str = Field(default="",max_length=1200)
+
+class EvaluationProfileIn(BaseModel):
+ weights: dict[str, float]
+ band_thresholds: list[int] = Field(default_factory=lambda: [90, 80, 70, 50], min_length=4, max_length=4)
 
 class ConsentDecisionIn(BaseModel):
  token: str = Field(min_length=32,max_length=128)
@@ -319,6 +334,49 @@ def create_router(db,user_from_header):
     audit(c,tid,"ai",None,"followup."+status,"followup",r["id"],{"workflow_id":r["workflow_id"],"reason":reason,"sent":False})
     processed.append({"id":r["id"],"status":status,"draft":draft,"sent":False,"reason":reason})
   return {"processed":len(processed),"results":processed,"external_message_sent":False,"note":"متن پیگیری آماده می‌شود؛ ارسال واقعی تا اتصال کانال و فعال‌سازی مجوز ارسال انجام نمی‌شود."}
+
+ @router.get("/api/ai/evaluations/profile")
+ def get_evaluation_profile(user=Depends(user_from_header)):
+  with db() as c:
+   row=c.execute(
+    "SELECT weights_json,band_thresholds_json,version,updated_at,updated_by FROM ai_evaluation_profiles WHERE tenant_id=?",
+    (user["tenant_id"],)
+   ).fetchone()
+  if not row:
+   return {"configured":False,"version":0,"weights":DEFAULT_EVALUATION_WEIGHTS,
+           "band_thresholds":DEFAULT_EVALUATION_BANDS,"defaults_are_proposed":True}
+  return {"configured":True,"version":row["version"],"weights":json.loads(row["weights_json"]),
+          "band_thresholds":json.loads(row["band_thresholds_json"]),
+          "updated_at":row["updated_at"],"updated_by":row["updated_by"],
+          "defaults_are_proposed":False}
+
+ @router.put("/api/ai/evaluations/profile")
+ def update_evaluation_profile(body:EvaluationProfileIn,user=Depends(user_from_header)):
+  if set(body.weights) != set(EVALUATION_WEIGHT_KEYS):
+   raise HTTPException(422,"وزن‌ها باید دقیقاً شامل هفت بُعد استاندارد ارزیابی مشتری باشند.")
+  weights={key:float(body.weights[key]) for key in EVALUATION_WEIGHT_KEYS}
+  if any(not math.isfinite(value) or value<0 or value>100 for value in weights.values()):
+   raise HTTPException(422,"هر وزن باید عددی معتبر بین صفر تا صد باشد.")
+  if abs(sum(weights.values())-100)>0.001:
+   raise HTTPException(422,"مجموع وزن‌ها باید دقیقاً ۱۰۰ باشد.")
+  bands=body.band_thresholds
+  if any(value<0 or value>100 for value in bands) or bands != sorted(bands,reverse=True) or len(set(bands))!=4:
+   raise HTTPException(422,"آستانه‌ها باید چهار عدد یکتا بین صفر تا صد و به ترتیب نزولی باشند.")
+  with db() as c:
+   require_approval_authority(c,user)
+   current=c.execute("SELECT version FROM ai_evaluation_profiles WHERE tenant_id=?",(user["tenant_id"],)).fetchone()
+   version=int(current["version"])+1 if current else 1
+   c.execute("""INSERT INTO ai_evaluation_profiles
+    (tenant_id,weights_json,band_thresholds_json,version,updated_by)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(tenant_id) DO UPDATE SET weights_json=excluded.weights_json,
+    band_thresholds_json=excluded.band_thresholds_json,version=excluded.version,
+    updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP""",
+    (user["tenant_id"],json.dumps(weights,sort_keys=True),json.dumps(bands),version,user["id"]))
+   audit(c,user["tenant_id"],"human",user["id"],"evaluation.profile.updated","evaluation_profile",None,
+         {"version":version,"weights":weights,"band_thresholds":bands})
+  return {"configured":True,"version":version,"weights":weights,"band_thresholds":bands,
+          "defaults_are_proposed":False,"message":"تنظیمات ارزیابی فقط برای همین شرکت ذخیره شد؛ امتیاز نهایی بدون داده کافی تولید نمی‌شود."}
 
  @router.get("/api/ai/agents")
  def agents(user=Depends(user_from_header)):
