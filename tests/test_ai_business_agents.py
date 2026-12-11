@@ -35,6 +35,16 @@ def test_business_agent_registry_exposes_specialist_agents_and_safety_contract()
         "pricing_intelligence",
         "campaign_optimization",
         "returns_analysis",
+        "discovery",
+        "qualification",
+        "outreach",
+        "offer",
+        "market_intelligence",
+        "lead_enrichment",
+        "campaign_strategy",
+        "content_studio",
+        "channel_orchestrator",
+        "marketing_attribution",
     }
     assert expected <= set(by_id)
     assert payload["separate_from_ARIANA"] is True
@@ -89,3 +99,23 @@ def test_agent_evaluation_rejects_unknown_agents_and_invalid_scores():
         "score": 1.5,
     })
     assert invalid_score.status_code == 422
+
+
+def test_lead_generation_and_marketing_agents_are_specialized_and_consent_gated():
+    headers = account("lead-marketing")
+    response = client.get("/api/ai/agents", headers=headers)
+    assert response.status_code == 200, response.text
+    by_id = {agent["id"]: agent for agent in response.json()["agents"]}
+
+    # Preserve the original lead-to-sale agents; upgrades must not replace their IDs.
+    for agent_id in ("discovery", "qualification", "outreach", "offer"):
+        assert agent_id in by_id
+        assert by_id[agent_id]["inputs"]
+        assert by_id[agent_id]["outputs"]
+
+    assert "consent_and_channel_preferences" in by_id["outreach"]["inputs"]
+    assert "consent_and_opt_out_enforced_before_every_send" == by_id["outreach"]["data_policy"]
+    assert "campaign_activation" in by_id["campaign_strategy"]["approval_required"]
+    assert "bulk_send" in by_id["channel_orchestrator"]["approval_required"]
+    assert "public_or_licensed_sources_only" == by_id["market_intelligence"]["data_policy"]
+    assert "no_revenue_attribution_without_verified_order_and_method_disclosure" == by_id["marketing_attribution"]["data_policy"]
