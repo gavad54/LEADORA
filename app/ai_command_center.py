@@ -1,6 +1,8 @@
 """Tenant-isolated AI command center and lead-to-cash workflow foundation for LEADORA."""
+import hashlib
 import json
 import os
+import secrets
 import urllib.request
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -58,6 +60,9 @@ class FollowupIn(BaseModel):
  due_in_minutes: int = Field(default=1440,ge=0,le=43200)
  channel: str = Field(default="web",min_length=1,max_length=30)
 
+class ConsentDecisionIn(BaseModel):
+ consent: bool
+
 
 def create_router(db,user_from_header):
  router=APIRouter()
@@ -74,6 +79,13 @@ def create_router(db,user_from_header):
   CREATE INDEX IF NOT EXISTS idx_ai_tasks_tenant_status ON ai_agent_tasks(tenant_id,status,priority);
   CREATE TABLE IF NOT EXISTS ai_followups(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,channel TEXT NOT NULL DEFAULT 'web',status TEXT NOT NULL DEFAULT 'queued',due_at TEXT NOT NULL,draft TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE INDEX IF NOT EXISTS idx_ai_followups_due ON ai_followups(tenant_id,status,due_at);
+  CREATE TABLE IF NOT EXISTS ai_consent_requests(
+   id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,
+   token_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending','granted','declined')),
+   expires_at TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,decided_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_ai_consent_requests_tenant_workflow ON ai_consent_requests(tenant_id,workflow_id,status);
   """)
  def audit(c,tid,actor,actor_id,event,entity,eid,detail):
   c.execute("INSERT INTO ai_audit_events(tenant_id,actor_type,actor_id,event_type,entity_type,entity_id,detail_json) VALUES(?,?,?,?,?,?,?)",(tid,actor,actor_id,event,entity,eid,json.dumps(detail,ensure_ascii=False)))
@@ -185,17 +197,59 @@ def create_router(db,user_from_header):
     new_phone=phone or match["phone"]
     new_need=body.need.strip() or match["need"]
     new_source=source if source not in ("import","manual","unknown") else match["source"]
-    consent=int(body.consent_to_follow_up) if body.consent_to_follow_up is not None else int(match["consent_to_follow_up"])
+    # Only the customer-facing one-time-token endpoint may grant consent.
+    # An explicit false from an authenticated operator is treated as withdrawal.
+    consent=0 if body.consent_to_follow_up is False else int(match["consent_to_follow_up"])
     c.execute("UPDATE ai_workflows SET customer_name=?,phone=?,need=?,source=?,consent_to_follow_up=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",
       (new_name,new_phone,new_need,new_source,consent,"ارزیابی سرنخ تکراری/به‌روزشده و تکمیل اطلاعات",match["id"],tid))
     wid=match["id"]; created=False
     audit(c,tid,"ai",None,"discovery.duplicate_updated","workflow",wid,{"source":source,"phone_match":bool(phone_digits),"consent_updated":body.consent_to_follow_up is not None})
    else:
     cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",
-      (tid,name,phone,body.need.strip(),source,int(bool(body.consent_to_follow_up)),"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
+      (tid,name,phone,body.need.strip(),source,0,"ارزیابی خودکار سرنخ و شناسایی اطلاعات ناقص"))
     wid=cur.lastrowid; created=True
     audit(c,tid,"ai",None,"discovery.lead_ingested","workflow",wid,{"source":source,"has_phone":bool(phone_digits),"consent_to_follow_up":body.consent_to_follow_up})
-  return {"id":wid,"created":created,"duplicate_detected":not created,"tenant_deduplication":True,"consent_to_follow_up":bool(consent if match else body.consent_to_follow_up),"next_action":"امتیازدهی، تکمیل داده‌های ناقص و پیگیری فقط در صورت رضایت"}
+  return {"id":wid,"created":created,"duplicate_detected":not created,"tenant_deduplication":True,"consent_to_follow_up":bool(consent),"next_action":"امتیازدهی، تکمیل داده‌های ناقص و پیگیری فقط پس از تأیید مستقیم مشتری"}
+ @router.post("/api/ai/consent-requests/{workflow_id}")
+ def create_consent_request(workflow_id:int,user=Depends(user_from_header)):
+  """Create a one-time customer decision token; do not grant consent on behalf of the customer."""
+  tid=user["tenant_id"]
+  with db() as c:
+   workflow=c.execute("SELECT id,status FROM ai_workflows WHERE id=? AND tenant_id=?",(workflow_id,tid)).fetchone()
+   if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
+   if workflow["status"]!="active": raise HTTPException(409,"برای فرایند بسته‌شده درخواست رضایت جدید ساخته نمی‌شود.")
+   raw_token=secrets.token_urlsafe(32)
+   token_hash=hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+   c.execute("INSERT INTO ai_consent_requests(tenant_id,workflow_id,token_hash,expires_at) VALUES(?,?,?,datetime(CURRENT_TIMESTAMP,'+7 days'))",
+    (tid,workflow_id,token_hash))
+   audit(c,tid,"human",user["id"],"consent.request_created","workflow",workflow_id,{"expires_in_days":7,"token_disclosed_once":True})
+  return {"workflow_id":workflow_id,"consent_token":raw_token,"expires_in_days":7,"send_automatically":False,"note":"توکن را فقط از مسیر امن به خود مشتری بدهید؛ رضایت تا ثبت تصمیم مشتری فعال نمی‌شود."}
+
+ @router.post("/api/public/ai/consent/{token}")
+ def decide_customer_consent(token:str,body:ConsentDecisionIn):
+  """Record consent only when the customer presents the one-time token."""
+  if len(token)>128 or not token:
+   raise HTTPException(404,"درخواست رضایت معتبر نیست.")
+  token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest()
+  with db() as c:
+   request_row=c.execute("SELECT id,tenant_id,workflow_id,status,expires_at FROM ai_consent_requests WHERE token_hash=?",(token_hash,)).fetchone()
+   if not request_row: raise HTTPException(404,"درخواست رضایت معتبر نیست.")
+   if request_row["status"]!="pending": raise HTTPException(409,"این درخواست رضایت قبلاً تعیین تکلیف شده است.")
+   if request_row["expires_at"]<=__import__('datetime').datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"):
+    raise HTTPException(410,"مهلت درخواست رضایت پایان یافته است.")
+   workflow=c.execute("SELECT status FROM ai_workflows WHERE id=? AND tenant_id=?",(request_row["workflow_id"],request_row["tenant_id"])).fetchone()
+   if not workflow: raise HTTPException(404,"فرایند یافت نشد.")
+   if body.consent and workflow["status"]!="active":
+    raise HTTPException(409,"برای فرایند بسته‌شده رضایت پیگیری فعال نمی‌شود.")
+   status="granted" if body.consent else "declined"
+   updated=c.execute("UPDATE ai_consent_requests SET status=?,decided_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending' AND expires_at>CURRENT_TIMESTAMP",
+    (status,request_row["id"]))
+   if updated.rowcount!=1: raise HTTPException(409,"درخواست رضایت هم‌زمان تعیین تکلیف شده یا منقضی است.")
+   c.execute("UPDATE ai_workflows SET consent_to_follow_up=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",
+    (int(body.consent),request_row["workflow_id"],request_row["tenant_id"]))
+   audit(c,request_row["tenant_id"],"customer",None,"consent."+status,"workflow",request_row["workflow_id"],{"consent":bool(body.consent),"one_time_token":True})
+  return {"workflow_id":request_row["workflow_id"],"consent_to_follow_up":bool(body.consent),"status":status,"token_reusable":False}
+
  @router.post("/api/ai/followups")
  def schedule_followup(body:FollowupIn,user=Depends(user_from_header)):
   tid=user["tenant_id"]
@@ -252,7 +306,7 @@ def create_router(db,user_from_header):
  def create_workflow(body:WorkflowIn,user=Depends(user_from_header)):
   tid=user["tenant_id"]
   with db() as c:
-   cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",(tid,body.customer_name.strip(),body.phone.strip(),body.need.strip(),body.source.strip(),int(body.consent_to_follow_up),"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"))
+   cur=c.execute("INSERT INTO ai_workflows(tenant_id,customer_name,phone,need,source,consent_to_follow_up,stage,next_action) VALUES(?,?,?,?,?,?,'lead',?)",(tid,body.customer_name.strip(),body.phone.strip(),body.need.strip(),body.source.strip(),0,"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"))
    wid=cur.lastrowid
    audit(c,tid,"human",user["id"],"workflow.created","workflow",wid,{"stage":"lead"})
   return {"id":wid,"stage":"lead","stage_label":LABELS["lead"],"status":"active","next_action":"ارزیابی اولیه سرنخ و تکمیل اطلاعات ضروری"}
@@ -316,11 +370,11 @@ def create_router(db,user_from_header):
   with db() as c:
    cid=body.conversation_id
    if cid is None:
-    cur=c.execute("INSERT INTO ai_conversations(tenant_id,customer_name,phone,channel,consent_to_follow_up) VALUES(?,?,?,?,?)",(tid,body.customer_name.strip(),body.phone.strip(),body.channel.strip(),int(body.consent_to_follow_up))); cid=cur.lastrowid
+    cur=c.execute("INSERT INTO ai_conversations(tenant_id,customer_name,phone,channel,consent_to_follow_up) VALUES(?,?,?,?,?)",(tid,body.customer_name.strip(),body.phone.strip(),body.channel.strip(),0)); cid=cur.lastrowid
    else:
     exists=c.execute("SELECT id FROM ai_conversations WHERE id=? AND tenant_id=?",(cid,tid)).fetchone()
     if not exists: raise HTTPException(404,"گفت‌وگو یافت نشد.")
-    if body.consent_to_follow_up: c.execute("UPDATE ai_conversations SET consent_to_follow_up=1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(cid,tid))
+    # A tenant operator cannot grant customer consent by setting a request-body flag.
    prior=[{"role":r["role"],"content":r["content"]} for r in c.execute("SELECT role,content FROM ai_messages WHERE tenant_id=? AND conversation_id=? ORDER BY id DESC LIMIT 8",(tid,cid)).fetchall()][::-1]
    c.execute("INSERT INTO ai_messages(tenant_id,conversation_id,role,content,intent,agent_id) VALUES(?,?, 'customer', ?, ?, 'sales_chat')",(tid,cid,msg,intent))
    answer=call_live_llm(msg,intent,body.customer_name,prior)
@@ -328,8 +382,9 @@ def create_router(db,user_from_header):
    if not answer: answer=reply(msg,intent,body.customer_name)
    c.execute("INSERT INTO ai_messages(tenant_id,conversation_id,role,content,intent,agent_id) VALUES(?,?, 'assistant', ?, ?, 'sales_chat')",(tid,cid,answer,intent))
    audit(c,tid,"ai",None,"chat.responded","conversation",cid,{"intent":intent,"channel":body.channel})
+   consent_row=c.execute("SELECT consent_to_follow_up FROM ai_conversations WHERE id=? AND tenant_id=?",(cid,tid)).fetchone()
    if handoff: c.execute("INSERT INTO ai_approvals(tenant_id,action,status,requested_by,note) VALUES(?,?,'pending','ai',?)",(tid,"human_handoff",f"گفت‌وگوی {cid}: ارجاع انسانی، قصد={intent}"))
-  return {"conversation_id":cid,"intent":intent,"agent":"sales_chat","reply":answer,"handoff_required":handoff,"automation":{"live_llm":llm_used,"external_message_sent":False,"consent_to_follow_up":body.consent_to_follow_up}}
+  return {"conversation_id":cid,"intent":intent,"agent":"sales_chat","reply":answer,"handoff_required":handoff,"automation":{"live_llm":llm_used,"external_message_sent":False,"consent_to_follow_up":bool(consent_row["consent_to_follow_up"])}}
  @router.get("/api/ai/chat/{conversation_id}")
  def history(conversation_id:int,user=Depends(user_from_header)):
   with db() as c:
