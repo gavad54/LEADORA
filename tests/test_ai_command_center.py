@@ -191,15 +191,15 @@ def test_followup_requires_customer_decision_via_one_time_token():
     request = c.post(f"/api/ai/consent-requests/{wid}", headers=h)
     assert request.status_code == 200, request.text
     token = request.json()["consent_token"]
-    stale = c.post(f"/api/public/ai/consent/{stale_token}", json={"consent": True})
+    stale = c.post("/api/public/ai/consent", json={"token": stale_token, "consent": True})
     assert stale.status_code == 409
-    decision = c.post(f"/api/public/ai/consent/{token}", json={"consent": True})
+    decision = c.post("/api/public/ai/consent", json={"token": token, "consent": True})
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == "granted"
     assert c.get("/api/ai/workflows", headers=h).json()[0]["consent_to_follow_up"] is True
 
     # The token is single-use.
-    reused = c.post(f"/api/public/ai/consent/{token}", json={"consent": False})
+    reused = c.post("/api/public/ai/consent", json={"token": token, "consent": False})
     assert reused.status_code == 409
 
     queued = c.post("/api/ai/followups", headers=h, json={
