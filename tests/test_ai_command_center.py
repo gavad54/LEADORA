@@ -363,3 +363,53 @@ def test_unverified_external_facts_cannot_be_approved_by_owner_or_regular_user()
     )
     assert allowed_decision.status_code == 200, allowed_decision.text
     assert allowed_decision.json()["status"] == "approved"
+
+
+def test_existing_consent_table_migrates_to_allow_revoked_status(tmp_path):
+    import sqlite3
+    from app.ai_command_center import create_router
+
+    database_path = tmp_path / "legacy-ai.sqlite"
+    connection = sqlite3.connect(database_path)
+    connection.row_factory = sqlite3.Row
+
+    connection.execute("""
+        CREATE TABLE ai_consent_requests(
+            id INTEGER PRIMARY KEY,
+            tenant_id INTEGER NOT NULL,
+            workflow_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','granted','declined')),
+            expires_at TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            decided_at TEXT
+        )
+    """)
+    connection.execute("""
+        CREATE INDEX idx_ai_consent_requests_tenant_workflow
+        ON ai_consent_requests(tenant_id,workflow_id,status)
+    """)
+    connection.execute("""
+        INSERT INTO ai_consent_requests
+            (tenant_id,workflow_id,token_hash,status,expires_at)
+        VALUES(7,11,'legacy-token-hash','pending','2099-01-01T00:00:00+00:00')
+    """)
+    connection.commit()
+
+    create_router(lambda: connection, lambda: None)
+
+    connection.execute("""
+        UPDATE ai_consent_requests
+        SET status='revoked',decided_at=CURRENT_TIMESTAMP
+        WHERE tenant_id=7 AND workflow_id=11
+    """)
+    migrated = connection.execute(
+        "SELECT tenant_id,workflow_id,token_hash,status FROM ai_consent_requests"
+    ).fetchone()
+    schema = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_consent_requests'"
+    ).fetchone()["sql"]
+    assert tuple(migrated) == (7, 11, "legacy-token-hash", "revoked")
+    assert "'revoked'" in schema
+    connection.close()
