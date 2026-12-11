@@ -214,3 +214,11 @@ def test_owner_center_reuses_workspace_session_and_is_mobile_ready(owner_client)
     assert "localStorage.getItem('leadora_token')" in response.text
     assert "href=\"/\"" in response.text
     assert "@media" in response.text
+
+
+def test_workspace_links_to_owner_center_on_desktop_and_mobile(owner_client):
+    client, _, _ = owner_client
+    response = client.get("/")
+    assert response.status_code == 200
+    assert 'location.href=\'/owner-center\'' in response.text
+    assert 'href=\'/owner-center\'' in response.text
