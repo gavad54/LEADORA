@@ -22,8 +22,16 @@ AGENTS = [
  {"id":"warehouse","name":"انبار و آماده‌سازی","purpose":"تهیه لیست برداشت، کنترل مغایرت و ثبت آمادگی ارسال","autonomy":"prepare"},
  {"id":"delivery","name":"توزیع و تحویل","purpose":"پیشنهاد مسیر، هماهنگی با حمل متصل و پیگیری مدرک تحویل","autonomy":"prepare"},
  {"id":"settlement","name":"تسویه و وصول","purpose":"تطبیق فاکتور، سررسید و رسید پرداخت و پیشنهاد یادآوری","autonomy":"recommend"},
- {"id":"retention","name":"حفظ مشتری","purpose":"تشخیص افت تعامل، ریسک ریزش و تهیه برنامه بازگشت","autonomy":"draft_only"},
+ {"id":"retention","name":"حفظ مشتری","purpose":"تشخیص افت تعامل، ریسک ریزش و تهیه برنامه بازگشت","autonomy":"draft_only","domain":"customer_success","inputs":["customer_interactions","customer_orders","complaints","customer_consent"],"outputs":["risk_factors","risk_band","confidence","retention_plan"],"approval_required":["external_outreach","discount_or_offer"],"data_policy":"no_prediction_without_sufficient_history"},
  {"id":"analytics","name":"تحلیل و پیش‌بینی","purpose":"تحلیل قیف فروش، علل توقف، بهره‌وری مناطق و KPIها","autonomy":"recommend"},
+ {"id":"procurement_intelligence","name":"خرید هوشمند","purpose":"تبدیل نیاز تأمین و استعلام‌های معتبر به پیشنهاد خرید قابل بررسی","autonomy":"draft_only","domain":"procurement","inputs":["procurement_needs","procurement_quotes","procurement_suppliers"],"outputs":["ranked_quotes","total_cost_comparison","purchase_draft","missing_evidence"],"approval_required":["purchase_order","supplier_commitment","payment"],"data_policy":"currency_and_supplier_verification_required"},
+ {"id":"demand_forecasting","name":"پیش‌بینی تقاضا","purpose":"برآورد تقاضای کالا و منطقه همراه با عدم‌قطعیت و کیفیت داده","autonomy":"recommend","domain":"planning","inputs":["historical_sales","order_lines","returns","seasonality"],"outputs":["forecast_range","confidence","data_quality","reorder_signal"],"approval_required":["inventory_commitment","purchase_order"],"data_policy":"no_forecast_without_sufficient_history"},
+ {"id":"supplier_intelligence","name":"هوشمندی تأمین‌کنندگان","purpose":"ارزیابی کیفیت، قیمت، تحویل و ریسک تأمین‌کننده","autonomy":"recommend","domain":"procurement","inputs":["supplier_quotes","receipts","quality_incidents","delivery_history"],"outputs":["supplier_scorecard","risk_factors","comparison"],"approval_required":["supplier_activation","supplier_replacement"],"data_policy":"unverified_sources_are_labelled"},
+ {"id":"sales_growth","name":"رشد فروش","purpose":"کشف فرصت‌های رشد و فروش مکمل با تکیه بر داده ثبت‌شده","autonomy":"recommend","domain":"sales","inputs":["sales_pipeline","customer_orders","product_catalog"],"outputs":["growth_opportunities","supporting_evidence","estimated_range"],"approval_required":["price_change","commercial_offer","customer_outreach"],"data_policy":"no_guaranteed_revenue_claims"},
+ {"id":"customer_segmentation","name":"بخش‌بندی مشتریان","purpose":"گروه‌بندی مشتریان بر اساس رفتار و نیازهای ثبت‌شده","autonomy":"recommend","domain":"crm","inputs":["customer_profiles","customer_orders","customer_interactions"],"outputs":["segments","segment_rules","coverage_report"],"approval_required":["bulk_campaign","data_export"],"data_policy":"tenant_scoped_minimum_data"},
+ {"id":"pricing_intelligence","name":"هوشمندی قیمت","purpose":"تحلیل قیمت‌های ثبت‌شده و ارائه پیشنهاد در چارچوب سیاست مالک","autonomy":"recommend","domain":"pricing","inputs":["approved_price_lists","product_cost_inputs","quote_history"],"outputs":["price_analysis","margin_scenarios","recommendation"],"approval_required":["price_change","discount_override"],"data_policy":"never_changes_prices_automatically"},
+ {"id":"campaign_optimization","name":"بهینه‌سازی کمپین","purpose":"تحلیل عملکرد کمپین و پیشنهاد بهبود جذب و تبدیل","autonomy":"recommend","domain":"marketing","inputs":["campaign_spend","campaign_leads","attributed_conversions"],"outputs":["campaign_metrics","channel_comparison","optimization_draft"],"approval_required":["campaign_launch","external_message","budget_commitment"],"data_policy":"attribution_quality_must_be_disclosed"},
+ {"id":"returns_analysis","name":"تحلیل مرجوعی","purpose":"شناسایی علل مرجوعی و الگوهای کیفیت محصول و تحویل","autonomy":"recommend","domain":"quality","inputs":["sales_returns","return_reasons","product_batches","delivery_events"],"outputs":["return_patterns","root_cause_candidates","corrective_actions"],"approval_required":["supplier_claim","product_recall","customer_compensation"],"data_policy":"causal_claims_require_evidence"},
  {"id":"compliance","name":"حریم خصوصی و انطباق","purpose":"کنترل رضایت، مجوز، حداقل‌سازی داده و ثبت ممیزی","autonomy":"guard"}
 ]
 STAGES = ["lead","qualified","contact_drafted","need_discovered","offer_drafted","order_pending_confirmation","order_confirmed","picking","ready_to_ship","in_delivery","delivered","settlement_pending","settled","closed"]
@@ -63,6 +71,15 @@ class FollowupIn(BaseModel):
  due_in_minutes: int = Field(default=1440,ge=0,le=43200)
  channel: str = Field(default="web",min_length=1,max_length=30)
 
+class AgentEvaluationIn(BaseModel):
+ agent_id: str = Field(min_length=2,max_length=80)
+ task_id: Optional[int] = Field(default=None,gt=0)
+ metric: str = Field(min_length=2,max_length=80)
+ expected_value: str = Field(min_length=1,max_length=500)
+ observed_value: str = Field(min_length=1,max_length=500)
+ score: float = Field(ge=0,le=1)
+ notes: str = Field(default="",max_length=1200)
+
 class ConsentDecisionIn(BaseModel):
  token: str = Field(min_length=32,max_length=128)
  consent: bool
@@ -81,6 +98,14 @@ def create_router(db,user_from_header):
   CREATE TABLE IF NOT EXISTS ai_audit_events(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,actor_type TEXT NOT NULL,actor_id INTEGER,event_type TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id INTEGER,detail_json TEXT NOT NULL DEFAULT '{}',created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS ai_agent_tasks(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,agent_id TEXT NOT NULL,task_type TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',priority INTEGER NOT NULL DEFAULT 50,input_json TEXT NOT NULL DEFAULT '{}',output_json TEXT NOT NULL DEFAULT '{}',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE INDEX IF NOT EXISTS idx_ai_tasks_tenant_status ON ai_agent_tasks(tenant_id,status,priority);
+  CREATE TABLE IF NOT EXISTS ai_agent_evaluations(
+   id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,agent_id TEXT NOT NULL,task_id INTEGER,
+   metric TEXT NOT NULL,expected_value TEXT NOT NULL,observed_value TEXT NOT NULL,
+   score REAL NOT NULL CHECK(score>=0 AND score<=1),notes TEXT NOT NULL DEFAULT '',
+   created_by INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_ai_agent_evaluations_tenant_agent
+   ON ai_agent_evaluations(tenant_id,agent_id,id);
   CREATE TABLE IF NOT EXISTS ai_followups(id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,channel TEXT NOT NULL DEFAULT 'web',status TEXT NOT NULL DEFAULT 'queued',due_at TEXT NOT NULL,draft TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE INDEX IF NOT EXISTS idx_ai_followups_due ON ai_followups(tenant_id,status,due_at);
   CREATE TABLE IF NOT EXISTS ai_consent_requests(
@@ -332,6 +357,36 @@ def create_router(db,user_from_header):
  @router.get("/api/ai/agents")
  def agents(user=Depends(user_from_header)):
   return {"product":"LEADORA","separate_from_ARIANA":True,"command_center":"AI Command Center","agents":AGENTS,"human_approval_gates":GATES,"external_side_effects_require_integrations":True}
+ @router.post("/api/ai/agent-evaluations",status_code=201)
+ def create_agent_evaluation(body:AgentEvaluationIn,user=Depends(user_from_header)):
+  """Record an observed evaluation; this is audit data, not automatic model training."""
+  known={agent["id"] for agent in AGENTS}
+  if body.agent_id not in known:
+   raise HTTPException(422,"شناسه عامل هوش مصنوعی ثبت نشده است.")
+  tid=user["tenant_id"]
+  with db() as c:
+   if body.task_id is not None:
+    task=c.execute("SELECT id,agent_id FROM ai_agent_tasks WHERE id=? AND tenant_id=?",(body.task_id,tid)).fetchone()
+    if not task:
+     raise HTTPException(404,"وظیفه پیدا نشد یا متعلق به این شرکت نیست.")
+    if task["agent_id"]!=body.agent_id:
+     raise HTTPException(422,"عامل ارزیابی با عامل وظیفه یکسان نیست.")
+   cur=c.execute("""INSERT INTO ai_agent_evaluations
+    (tenant_id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_by)
+    VALUES(?,?,?,?,?,?,?,?,?)""",
+    (tid,body.agent_id,body.task_id,body.metric.strip(),body.expected_value.strip(),
+     body.observed_value.strip(),body.score,body.notes.strip(),user["id"]))
+   row=c.execute("SELECT id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_at FROM ai_agent_evaluations WHERE id=? AND tenant_id=?",(cur.lastrowid,tid)).fetchone()
+   audit(c,tid,"human",user["id"],"agent.evaluation.recorded","agent_evaluation",cur.lastrowid,{"agent_id":body.agent_id,"metric":body.metric,"score":body.score,"model_training":False})
+  return {**dict(row),"training_data":False,"message":"ارزیابی ثبت شد؛ این رکورد به‌تنهایی مدل را آموزش یا تغییر نمی‌دهد."}
+
+ @router.get("/api/ai/agent-evaluations")
+ def list_agent_evaluations(agent_id:Optional[str]=None,user=Depends(user_from_header)):
+  tid=user["tenant_id"]
+  with db() as c:
+   rows=c.execute("SELECT id,agent_id,task_id,metric,expected_value,observed_value,score,notes,created_at FROM ai_agent_evaluations WHERE tenant_id=?"+(" AND agent_id=?" if agent_id else "")+" ORDER BY id DESC LIMIT 200",(tid,agent_id) if agent_id else (tid,)).fetchall()
+  return {"scope":"tenant","items":[{**dict(row),"training_data":False} for row in rows]}
+
  @router.get("/api/ai/command-center")
  def dashboard(user=Depends(user_from_header)):
   tid=user["tenant_id"]
