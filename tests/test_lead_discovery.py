@@ -1,8 +1,11 @@
 import uuid
 from fastapi.testclient import TestClient
-from app.main import app
+from app.main import app, db
+from app.lead_discovery_migration import apply_lead_discovery_migration
 
 def make_account():
+    with db() as connection:
+        apply_lead_discovery_migration(connection)
     c=TestClient(app); s=uuid.uuid4().hex[:10]
     r=c.post("/api/register",json={"company_name":"Prospect "+s,"industry":"distribution","email":"prospect-"+s+"@example.com","password":"test-password-2026"})
     assert r.status_code==200,r.text
@@ -112,3 +115,18 @@ def test_normalize_match_text_preserves_unicode_words_and_separates_punctuation(
     from app.lead_discovery import _normalize_match_text
 
     assert _normalize_match_text("  Industrial-Pumps / آب  ") == "industrial pumps آب"
+
+
+def test_lead_discovery_scoring_migration_is_versioned_and_idempotent(tmp_path):
+    import sqlite3
+    connection = sqlite3.connect(tmp_path / "migration.sqlite")
+    connection.row_factory = sqlite3.Row
+    assert apply_lead_discovery_migration(connection) is True
+    assert apply_lead_discovery_migration(connection) is False
+    versions = connection.execute(
+        "SELECT version FROM leadora_schema_migrations WHERE version='20261211_lead_discovery_scoring_v1'"
+    ).fetchall()
+    assert len(versions) == 1
+    assert connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lead_discovery_profiles'").fetchone()
+    assert connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='discovered_lead_scores'").fetchone()
+    connection.close()
