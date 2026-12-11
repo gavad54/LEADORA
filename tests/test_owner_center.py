@@ -432,6 +432,9 @@ def test_owner_membership_rejects_user_from_different_tenant(owner_client):
 
 def test_evaluation_profile_is_owner_configurable_tenant_scoped_and_audited(owner_client):
     client, main, _ = owner_client
+    from app.ai_command_center_migration import apply_ai_command_center_migration
+    with main.db() as conn:
+        apply_ai_command_center_migration(conn)
     defaults = client.get("/api/ai/evaluations/profile")
     assert defaults.status_code == 200
     assert defaults.json()["configured"] is False
@@ -476,6 +479,9 @@ def test_evaluation_profile_is_owner_configurable_tenant_scoped_and_audited(owne
 
 def test_evaluation_profile_requires_owner_admin_and_valid_weights(owner_client):
     client, main, _ = owner_client
+    from app.ai_command_center_migration import apply_ai_command_center_migration
+    with main.db() as conn:
+        apply_ai_command_center_migration(conn)
     from app.owner_membership import set_owner_membership
     with main.db() as conn:
         set_owner_membership(conn, 1, 9002, "auditor", "active")
