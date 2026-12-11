@@ -240,3 +240,15 @@ customer_retention_eval, customer_evaluation, customer_experience, procurement_e
 - **هنوز نیازمند تکمیل:** اتصال هر یک از ۱۴ عامل به داده معتبر حوزه مربوط، KPIهای نهایی، آزمون کیفیت/تازگی و محاسبات واقعی. تا زمان تأمین داده، خروجی باید insufficient_data باشد؛ کاتالوگ عامل یا پروفایل وزن به‌تنهایی موتور ارزیابی عملیاتی محسوب نمی‌شود.
 - **بازاریابی:** ۱۱ عامل تخصصی جذب/بازاریابی و چرخه ICP تا انتساب فروش حفظ شده‌اند. ارسال بیرونی همچنان تا اتصال مجاز کانال، رضایت، لغو عضویت، سقف دفعات تماس و تأیید لازم غیرفعال است.
 
+
+
+## 12. نتیجه اعتبارسنجی آخرین HEAD — 2026-12-11
+
+آخرین HEAD: a9f44e81ab7756443e308fd6d66d55306334d657
+
+- Regression/Security run 48836505229: SUCCESS؛ 145 آزمون موفق و 2 هشدار.
+- LEADORA CI run 48836505325: SUCCESS؛ 145 آزمون موفق، compile Python، نصب Chromium بدون نصب apt، بررسی JavaScript صفحات، اعتبارسنجی PWA manifest، Docker Compose و ساخت production Docker image موفق.
+- Android test APK run 48836505261: SUCCESS؛ ساخت APK آزمایشی موفق. به‌علت PR بودن شاخه، artifact و GitHub Release عمداً منتشر نشدند.
+- اجرای push CI run 48836495306 نیز به‌دلیل تفکیک concurrency اجرا شد و دیگر اجرای pull_request را لغو نکرد.
+- PR #56 باز، Draft و unmerged است. هیچ merge، deployment، تغییر live DB، انتشار APK، تغییر secret/access، DNS یا هزینه‌ای انجام نشده است.
+- این شواهد، آزمون خودکار و ساخت را روی همین HEAD تأیید می‌کند؛ بازبینی مستقل، نصب و اجرای واقعی روی گوشی، UAT، اثبات RLS زنده و backup/restore خارج از میزبان همچنان باز هستند.
