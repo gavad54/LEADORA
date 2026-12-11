@@ -89,6 +89,35 @@ def create_router(db,user_from_header):
   );
   CREATE INDEX IF NOT EXISTS idx_ai_consent_requests_tenant_workflow ON ai_consent_requests(tenant_id,workflow_id,status);
   """)
+  # SQLite CREATE TABLE IF NOT EXISTS does not change an existing CHECK constraint.
+  # Upgrade legacy databases so revoking an older pending invitation is supported.
+  consent_schema = c.execute(
+   "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_consent_requests'"
+  ).fetchone()
+  if consent_schema and "'revoked'" not in (consent_schema["sql"] or "").lower():
+   c.execute("BEGIN IMMEDIATE")
+   try:
+    c.execute("""
+     CREATE TABLE ai_consent_requests_v2(
+      id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'pending'
+       CHECK(status IN ('pending','granted','declined','revoked')),
+      expires_at TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,decided_at TEXT
+     )
+    """)
+    c.execute("""
+     INSERT INTO ai_consent_requests_v2
+      (id,tenant_id,workflow_id,token_hash,status,expires_at,created_at,decided_at)
+     SELECT id,tenant_id,workflow_id,token_hash,status,expires_at,created_at,decided_at
+     FROM ai_consent_requests
+    """)
+    c.execute("DROP TABLE ai_consent_requests")
+    c.execute("ALTER TABLE ai_consent_requests_v2 RENAME TO ai_consent_requests")
+    c.execute("CREATE INDEX idx_ai_consent_requests_tenant_workflow ON ai_consent_requests(tenant_id,workflow_id,status)")
+    c.commit()
+   except Exception:
+    c.rollback()
+    raise
  def audit(c,tid,actor,actor_id,event,entity,eid,detail):
   c.execute("INSERT INTO ai_audit_events(tenant_id,actor_type,actor_id,event_type,entity_type,entity_id,detail_json) VALUES(?,?,?,?,?,?,?)",(tid,actor,actor_id,event,entity,eid,json.dumps(detail,ensure_ascii=False)))
  def require_approval_authority(c,user):
