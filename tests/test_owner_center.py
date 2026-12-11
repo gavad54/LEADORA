@@ -371,3 +371,49 @@ def test_ai_analysis_reports_registered_but_inactive_dependencies(owner_client):
         and "فعال نیست" in item["root_cause"]
         for item in findings
     )
+
+def test_owner_center_migration_rolls_back_schema_and_ledger_on_failure(tmp_path, monkeypatch):
+    import sqlite3
+    from app import owner_center_migration
+
+    migration_file = tmp_path / "broken.sql"
+    migration_file.write_text(
+        "CREATE TABLE migration_partial_artifact(id INTEGER PRIMARY KEY);\\n"
+        "THIS IS NOT VALID SQL;\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        owner_center_migration,
+        "MIGRATIONS",
+        (("test_broken_migration_v1", migration_file),),
+    )
+    connection = sqlite3.connect(":memory:")
+    with pytest.raises(sqlite3.OperationalError):
+        owner_center_migration.apply_owner_center_migration(connection)
+
+    artifact = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_partial_artifact'"
+    ).fetchone()
+    applied = connection.execute(
+        "SELECT 1 FROM leadora_schema_migrations WHERE version='test_broken_migration_v1'"
+    ).fetchone()
+    assert artifact is None
+    assert applied is None
+    connection.close()
+
+
+def test_owner_center_migration_records_every_version_once(tmp_path, monkeypatch):
+    import sqlite3
+    from app.owner_center_migration import apply_owner_center_migration
+
+    connection = sqlite3.connect(":memory:")
+    assert apply_owner_center_migration(connection) is True
+    assert apply_owner_center_migration(connection) is False
+    versions = connection.execute(
+        "SELECT version FROM leadora_schema_migrations ORDER BY version"
+    ).fetchall()
+    assert [row[0] for row in versions] == [
+        "20261204_owner_center_v1",
+        "20261204_owner_membership_v1",
+    ]
+    connection.close()
