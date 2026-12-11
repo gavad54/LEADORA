@@ -135,10 +135,11 @@ def test_complete_lead_gets_high_score_with_factor_breakdown():
     assert run.status_code == 200, run.text
     tasks = c.get("/api/ai/tasks", headers=h).json()
     out = next(x for x in tasks if x["task_type"] == "qualify")["output"]
-    assert out["lead_score"] == 100
+    assert out["lead_score"] == 80
     assert out["tier"] == "hot"
     assert len(out["factors"]) >= 5
-    assert out["targeted_questions"] == []
+    assert any("رضایت" in q for q in out["targeted_questions"])
+    assert wf.json()["id"]
 
 def test_discovery_ingest_deduplicates_same_phone_within_tenant():
     c = TestClient(app)
@@ -161,26 +162,40 @@ def test_discovery_ingest_deduplicates_same_phone_within_tenant():
     assert workflows[0]["need"] == "bulk packaging for next month"
 
 
-def test_followup_queue_requires_consent_and_generates_draft_not_fake_send():
+def test_followup_requires_customer_decision_via_one_time_token():
     c = TestClient(app)
     h = _workspace(c, str(os.getpid()) + "-followup")
     wf = c.post("/api/ai/workflows", headers=h, json={
         "customer_name": "Consent Buyer", "phone": "+4912345", "need": "packaging",
-        "source": "website", "consent_to_follow_up": False
+        "source": "website", "consent_to_follow_up": True
     })
+    assert wf.status_code == 200, wf.text
     wid = wf.json()["id"]
+    assert c.get("/api/ai/workflows", headers=h).json()[0]["consent_to_follow_up"] is False
     denied = c.post("/api/ai/followups", headers=h, json={
         "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
     })
     assert denied.status_code == 409
-    c.post(f"/api/ai/workflows/{wid}/advance", headers=h, json={
-        "action": "qualify", "approved": False, "note": ""
-    })
-    # Consent is captured on the workflow through the discovery ingestion contract.
+
+    # A staff member cannot self-assert consent through lead ingestion either.
     c.post("/api/ai/discovery/ingest", headers=h, json={
         "customer_name": "Consent Buyer", "phone": "+4912345", "need": "packaging",
         "source": "website", "consent_to_follow_up": True
     })
+    assert c.get("/api/ai/workflows", headers=h).json()[0]["consent_to_follow_up"] is False
+
+    request = c.post(f"/api/ai/consent-requests/{wid}", headers=h)
+    assert request.status_code == 200, request.text
+    token = request.json()["consent_token"]
+    decision = c.post(f"/api/public/ai/consent/{token}", json={"consent": True})
+    assert decision.status_code == 200, decision.text
+    assert decision.json()["status"] == "granted"
+    assert c.get("/api/ai/workflows", headers=h).json()[0]["consent_to_follow_up"] is True
+
+    # The token is single-use.
+    reused = c.post(f"/api/public/ai/consent/{token}", json={"consent": False})
+    assert reused.status_code == 409
+
     queued = c.post("/api/ai/followups", headers=h, json={
         "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
     })
@@ -193,7 +208,7 @@ def test_followup_queue_requires_consent_and_generates_draft_not_fake_send():
     assert "draft" in item and item["draft"]
 
 
-def test_discovery_ingest_preserves_omitted_consent_and_allows_explicit_withdrawal():
+def test_discovery_ingest_cannot_grant_consent_and_explicit_false_withdraws():
     c = TestClient(app)
     h = _workspace(c, str(os.getpid()) + "-consent-withdrawal")
     initial = c.post("/api/ai/discovery/ingest", headers=h, json={
@@ -202,17 +217,17 @@ def test_discovery_ingest_preserves_omitted_consent_and_allows_explicit_withdraw
     })
     assert initial.status_code == 200, initial.text
     wid = initial.json()["id"]
-    assert initial.json()["consent_to_follow_up"] is True
+    assert initial.json()["consent_to_follow_up"] is False
 
-    # Omitting the field means "no new consent information", not a withdrawal.
+    # Omitting consent preserves the existing state.
     omitted = c.post("/api/ai/discovery/ingest", headers=h, json={
         "customer_name": "Consent Buyer", "phone": "+49 170 7654321",
         "need": "bulk packaging", "source": "website"
     })
     assert omitted.status_code == 200, omitted.text
-    assert omitted.json()["consent_to_follow_up"] is True
+    assert omitted.json()["consent_to_follow_up"] is False
 
-    # An explicit false value is a withdrawal and must stop future follow-ups.
+    # An explicit false value is a withdrawal.
     withdrawn = c.post("/api/ai/discovery/ingest", headers=h, json={
         "customer_name": "Consent Buyer", "phone": "+49 170 7654321",
         "need": "bulk packaging", "source": "website", "consent_to_follow_up": False
