@@ -220,7 +220,7 @@ def test_followup_requires_customer_decision_via_one_time_token():
     assert "draft" in item and item["draft"]
 
 
-def test_discovery_ingest_cannot_grant_consent_and_explicit_false_withdraws():
+def test_discovery_import_cannot_grant_or_withdraw_customer_consent():
     c = TestClient(app)
     h = _workspace(c, str(os.getpid()) + "-consent-withdrawal")
     initial = c.post("/api/ai/discovery/ingest", headers=h, json={
@@ -231,21 +231,35 @@ def test_discovery_ingest_cannot_grant_consent_and_explicit_false_withdraws():
     wid = initial.json()["id"]
     assert initial.json()["consent_to_follow_up"] is False
 
-    # Omitting consent preserves the existing state.
-    omitted = c.post("/api/ai/discovery/ingest", headers=h, json={
-        "customer_name": "Consent Buyer", "phone": "+49 170 7654321",
-        "need": "bulk packaging", "source": "website"
-    })
-    assert omitted.status_code == 200, omitted.text
-    assert omitted.json()["consent_to_follow_up"] is False
+    first_request = c.post(f"/api/ai/consent-requests/{wid}", headers=h, json={})
+    token = first_request.json()["consent_token"]
+    granted = c.post("/api/public/ai/consent", json={"token": token, "consent": True})
+    assert granted.status_code == 200
+    assert granted.json()["status"] == "granted"
 
-    # An explicit false value is a withdrawal.
-    withdrawn = c.post("/api/ai/discovery/ingest", headers=h, json={
-        "customer_name": "Consent Buyer", "phone": "+49 170 7654321",
-        "need": "bulk packaging", "source": "website", "consent_to_follow_up": False
+    # Omitting or explicitly setting the staff/import field cannot change customer consent.
+    for consent_field in ({}, {"consent_to_follow_up": False}, {"consent_to_follow_up": True}):
+        payload = {
+            "customer_name": "Consent Buyer", "phone": "+49 170 7654321",
+            "need": "bulk packaging", "source": "website", **consent_field
+        }
+        imported = c.post("/api/ai/discovery/ingest", headers=h, json=payload)
+        assert imported.status_code == 200, imported.text
+        assert imported.json()["consent_to_follow_up"] is True
+
+    queued = c.post("/api/ai/followups", headers=h, json={
+        "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
+    })
+    assert queued.status_code == 200, queued.text
+
+    # Withdrawal is accepted only from the customer using a fresh one-time token.
+    withdrawal_request = c.post(f"/api/ai/consent-requests/{wid}", headers=h, json={})
+    withdrawal_token = withdrawal_request.json()["consent_token"]
+    withdrawn = c.post("/api/public/ai/consent", json={
+        "token": withdrawal_token, "consent": False
     })
     assert withdrawn.status_code == 200, withdrawn.text
-    assert withdrawn.json()["consent_to_follow_up"] is False
+    assert withdrawn.json()["status"] == "declined"
     denied = c.post("/api/ai/followups", headers=h, json={
         "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
     })
