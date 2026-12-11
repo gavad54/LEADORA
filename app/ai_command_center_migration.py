@@ -4,6 +4,8 @@ import sqlite3
 
 MIGRATION_VERSION = "20261211_ai_command_center_v1"
 CONSENT_REVOCATION_VERSION = "20261211_ai_command_center_consent_revocation_v1"
+EVALUATION_PROFILE_VERSION = "20261211_ai_evaluation_profiles_v1"
+EVALUATION_PROFILE_FILE = Path(__file__).resolve().parent / "migrations" / "20261211_ai_evaluation_profiles.sql"
 MIGRATION_FILE = Path(__file__).resolve().parent / "migrations" / "20261211_ai_command_center.sql"
 
 
@@ -94,9 +96,30 @@ def _upgrade_consent_revocation(connection: sqlite3.Connection) -> bool:
     return True
 
 
+def _apply_evaluation_profile_schema(connection: sqlite3.Connection) -> bool:
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        if _is_applied(connection, EVALUATION_PROFILE_VERSION):
+            connection.commit()
+            return False
+        for statement in EVALUATION_PROFILE_FILE.read_text(encoding="utf-8").split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute(
+            "INSERT INTO leadora_schema_migrations(version) VALUES (?)",
+            (EVALUATION_PROFILE_VERSION,),
+        )
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+
+
 def apply_ai_command_center_migration(connection: sqlite3.Connection) -> bool:
     """Apply the AI schema once, then upgrade legacy consent constraints without data loss."""
     _ensure_migration_ledger(connection)
     schema_applied = _apply_schema(connection)
     consent_applied = _upgrade_consent_revocation(connection)
-    return schema_applied or consent_applied
+    evaluation_applied = _apply_evaluation_profile_schema(connection)
+    return schema_applied or consent_applied or evaluation_applied
