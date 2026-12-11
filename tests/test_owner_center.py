@@ -11,6 +11,9 @@ def owner_client(tmp_path, monkeypatch):
     with main.db() as conn:
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(1,'Tenant One','general')")
         conn.execute("INSERT INTO tenants(id,name,industry) VALUES(2,'Tenant Two','general')")
+        conn.execute("INSERT INTO users(id,tenant_id,email,salt,password_hash) VALUES(9001,1,'owner-one@example.com','salt','hash')")
+        conn.execute("INSERT INTO users(id,tenant_id,email,salt,password_hash) VALUES(9002,1,'auditor-one@example.com','salt','hash')")
+        conn.execute("INSERT INTO users(id,tenant_id,email,salt,password_hash) VALUES(9003,2,'owner-two@example.com','salt','hash')")
     from app.owner_center_migration import apply_owner_center_migration
     from app.owner_membership import set_owner_membership
     with main.db() as conn:
@@ -35,7 +38,7 @@ def test_owner_profile_requires_product_tenant_membership(owner_client, monkeypa
     globally_allowlisted = client.get("/api/owner-center/profile")
     assert globally_allowlisted.status_code == 403
 
-    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9003, "tenant_id": 2}
     wrong_tenant = client.get("/api/owner-center/profile")
     assert wrong_tenant.status_code == 403
 
@@ -198,8 +201,8 @@ def test_owner_data_is_tenant_scoped(owner_client):
     assert created.status_code == 200
     from app.owner_membership import set_owner_membership
     with main.db() as conn:
-        set_owner_membership(conn, 2, 9001, "owner", "active")
-    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+        set_owner_membership(conn, 2, 9003, "owner", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9003, "tenant_id": 2}
     other_tenant = client.get("/api/owner-center/modules")
     assert other_tenant.status_code == 200
     assert other_tenant.json()["modules"] == []
@@ -269,8 +272,8 @@ def test_owner_audit_is_tenant_scoped_and_records_revenue_lifecycle(owner_client
 
     from app.owner_membership import set_owner_membership
     with main.db() as conn:
-        set_owner_membership(conn, 2, 9001, "owner", "active")
-    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 2}
+        set_owner_membership(conn, 2, 9003, "owner", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9003, "tenant_id": 2}
     other_tenant_events = client.get("/api/owner-center/audit")
     assert other_tenant_events.status_code == 200
     assert other_tenant_events.json()["events"] == []
@@ -417,3 +420,11 @@ def test_owner_center_migration_records_every_version_once(tmp_path, monkeypatch
         "20261204_owner_membership_v1",
     ]
     connection.close()
+
+def test_owner_membership_rejects_user_from_different_tenant(owner_client):
+    _, main, _ = owner_client
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        with pytest.raises(ValueError, match="user_not_in_tenant"):
+            set_owner_membership(conn, 2, 9001, "owner", "active")
+
