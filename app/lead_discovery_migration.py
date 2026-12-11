@@ -24,11 +24,11 @@ def _apply_one(connection: sqlite3.Connection, version: str, migration_file: Pat
     ).fetchone():
         return False
     script = (
-        "BEGIN IMMEDIATE;\\n"
+        "BEGIN IMMEDIATE;\n"
         + migration_file.read_text(encoding="utf-8")
-        + "\\nINSERT OR IGNORE INTO leadora_schema_migrations(version) VALUES ('"
+        + "\nINSERT OR IGNORE INTO leadora_schema_migrations(version) VALUES ('"
         + version
-        + "');\\nCOMMIT;\\n"
+        + "');\nCOMMIT;\n"
     )
     try:
         connection.executescript(script)
