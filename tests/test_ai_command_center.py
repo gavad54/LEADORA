@@ -467,3 +467,24 @@ def test_consent_withdrawal_blocks_previously_queued_followup():
     assert item["status"] == "blocked"
     assert item["sent"] is False
 
+def test_orchestrator_does_not_duplicate_completed_terminal_tasks():
+    from app import main
+    c = TestClient(app)
+    h = _workspace(c, str(os.getpid()) + "-terminal-task-dedupe")
+    wf = c.post("/api/ai/workflows", headers=h, json={
+        "customer_name": "Repeat Buyer", "need": "bulk order", "source": "manual"
+    })
+    wid = wf.json()["id"]
+    with main.db() as conn:
+        conn.execute(
+            "UPDATE ai_workflows SET stage='settled',consent_to_follow_up=1 WHERE id=?",
+            (wid,),
+        )
+    first = c.post("/api/ai/orchestrate", headers=h)
+    assert first.status_code == 200
+    assert first.json()["created_tasks"] == 1
+    assert first.json()["results"][0]["status"] == "completed"
+    second = c.post("/api/ai/orchestrate", headers=h)
+    assert second.status_code == 200
+    assert second.json()["created_tasks"] == 0
+
