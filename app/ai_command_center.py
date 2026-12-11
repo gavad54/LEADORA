@@ -84,7 +84,7 @@ def create_router(db,user_from_header):
   CREATE TABLE IF NOT EXISTS ai_consent_requests(
    id INTEGER PRIMARY KEY,tenant_id INTEGER NOT NULL,workflow_id INTEGER NOT NULL,
    token_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'pending'
-    CHECK(status IN ('pending','granted','declined')),
+    CHECK(status IN ('pending','granted','declined','revoked')),
    expires_at TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,decided_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_ai_consent_requests_tenant_workflow ON ai_consent_requests(tenant_id,workflow_id,status);
