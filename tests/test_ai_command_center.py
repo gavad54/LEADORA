@@ -191,6 +191,10 @@ def test_followup_requires_customer_decision_via_one_time_token():
     request = c.post(f"/api/ai/consent-requests/{wid}", headers=h)
     assert request.status_code == 200, request.text
     token = request.json()["consent_token"]
+    assert request.json()["consent_url"] == "/ai/consent#" + token
+    consent_page = c.get("/ai/consent")
+    assert consent_page.status_code == 200
+    assert "موافقت با پیگیری" in consent_page.text
     stale = c.post("/api/public/ai/consent", json={"token": stale_token, "consent": True})
     assert stale.status_code == 409
     decision = c.post("/api/public/ai/consent", json={"token": token, "consent": True})
