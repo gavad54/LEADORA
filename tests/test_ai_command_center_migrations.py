@@ -33,6 +33,12 @@ def test_ai_command_center_schema_is_versioned_idempotent_and_preserves_data(tmp
             "20261211_ai_command_center_v1",
             "20261211_ai_command_center_consent_revocation_v1",
         }
+        assert connection.execute(
+            "SELECT 1 FROM leadora_schema_migrations WHERE version='20261211_ai_evaluation_profiles_v1'"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_evaluation_profiles'"
+        ).fetchone()
         connection.execute(
             "INSERT INTO ai_workflows(tenant_id,customer_name,phone,need) "
             "VALUES(1,'Existing lead','+49123456789','Existing need')"
