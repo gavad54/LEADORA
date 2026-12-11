@@ -205,3 +205,12 @@ def test_owner_center_schema_requires_explicit_versioned_migration(tmp_path, mon
         assert count == 1
         after = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_center_modules'").fetchone()
         assert after is not None
+
+
+def test_owner_center_reuses_workspace_session_and_is_mobile_ready(owner_client):
+    client, _, _ = owner_client
+    response = client.get("/owner-center")
+    assert response.status_code == 200
+    assert "localStorage.getItem('leadora_token')" in response.text
+    assert "href=\"/\"" in response.text
+    assert "@media" in response.text
