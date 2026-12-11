@@ -163,10 +163,15 @@ def create_encrypted_backup(database_path: str | Path, backup_path: str | Path, 
         _integrity_check(snapshot_path)
         encrypted = encrypt_backup_payload(snapshot_path.read_bytes(), key)
         descriptor = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(encrypted)
-            output.flush()
-            os.fsync(output.fileno())
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(encrypted)
+                output.flush()
+                os.fsync(output.fileno())
+        except Exception:
+            # A failed write must not leave a truncated artifact that looks like a backup.
+            target_path.unlink(missing_ok=True)
+            raise
         return {"encrypted": True, "bytes": target_path.stat().st_size, "integrity": "ok"}
     finally:
         if snapshot_path is not None:
