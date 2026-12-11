@@ -20,7 +20,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt pytest httpx playwright
       - run: python -m compileall -q app
-      - run: python -m playwright install --with-deps chromium
+      - run: python -m playwright install chromium
       - run: python -m pytest -q
       - name: Extract browser JavaScript
         run: |
