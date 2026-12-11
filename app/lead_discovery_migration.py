@@ -19,23 +19,36 @@ def _ensure_migration_ledger(connection: sqlite3.Connection) -> None:
 
 
 def _apply_one(connection: sqlite3.Connection, version: str, migration_file: Path) -> bool:
-    if connection.execute(
-        "SELECT 1 FROM leadora_schema_migrations WHERE version=?", (version,)
-    ).fetchone():
-        return False
-    script = (
-        "BEGIN IMMEDIATE;\n"
-        + migration_file.read_text(encoding="utf-8")
-        + "\nINSERT OR IGNORE INTO leadora_schema_migrations(version) VALUES ('"
-        + version
-        + "');\nCOMMIT;\n"
-    )
+    connection.execute("BEGIN IMMEDIATE")
     try:
-        connection.executescript(script)
+        # Re-check under the write lock to make concurrent startup idempotent.
+        if connection.execute(
+            "SELECT 1 FROM leadora_schema_migrations WHERE version=?", (version,)
+        ).fetchone():
+            connection.commit()
+            return False
+
+        pending = ""
+        for line in migration_file.read_text(encoding="utf-8").splitlines():
+            pending += line + "\n"
+            if sqlite3.complete_statement(pending):
+                statement = pending.strip()
+                if statement:
+                    connection.execute(statement)
+                pending = ""
+        if pending.strip():
+            raise sqlite3.OperationalError(
+                f"Incomplete SQL statement in migration {version}"
+            )
+
+        connection.execute(
+            "INSERT INTO leadora_schema_migrations(version) VALUES (?)", (version,)
+        )
+        connection.commit()
+        return True
     except Exception:
         connection.rollback()
         raise
-    return True
 
 
 def apply_lead_discovery_migration(connection: sqlite3.Connection) -> bool:
