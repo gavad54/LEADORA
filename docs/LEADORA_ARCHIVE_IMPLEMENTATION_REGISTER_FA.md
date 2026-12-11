@@ -244,7 +244,7 @@ customer_retention_eval, customer_evaluation, customer_experience, procurement_e
 
 ## 12. نتیجه اعتبارسنجی آخرین HEAD — 2026-12-11
 
-آخرین HEAD: a9f44e81ab7756443e308fd6d66d55306334d657
+آخرین SHA کد آزموده‌شده: a9f44e81ab7756443e308fd6d66d55306334d657؛ HEAD شاخه پس از ثبت این گزارش: 8ea16ae357856b8844b112374334e91230b0a8ac (تغییر مستندات فقط).
 
 - Regression/Security run 48836505229: SUCCESS؛ 145 آزمون موفق و 2 هشدار.
 - LEADORA CI run 48836505325: SUCCESS؛ 145 آزمون موفق، compile Python، نصب Chromium بدون نصب apt، بررسی JavaScript صفحات، اعتبارسنجی PWA manifest، Docker Compose و ساخت production Docker image موفق.
