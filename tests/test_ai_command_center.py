@@ -247,7 +247,7 @@ def test_observability_is_authenticated_and_tenant_isolated():
     assert own.json()["integrations"]["shipping"] == "not_connected"
 
 
-def test_high_impact_workflow_approvals_require_active_leadora_owner_or_admin():
+def test_unverified_external_facts_cannot_be_approved_by_owner_or_regular_user():
     from app import main
     from app.owner_center_migration import apply_owner_center_migration
     from app.owner_membership import set_owner_membership
@@ -264,59 +264,78 @@ def test_high_impact_workflow_approvals_require_active_leadora_owner_or_admin():
         user_id, tenant_id = int(account["id"]), int(account["tenant_id"])
         apply_owner_center_migration(conn)
 
+    for action, expected_text in [
+        ("confirm_order", "تأیید سفارش باید از خود مشتری"),
+        ("start_delivery", "اتصال شرکت حمل"),
+        ("mark_settled", "رسید معتبر"),
+    ]:
+        wf = c.post("/api/ai/workflows", headers=h, json={
+            "customer_name": "Approval buyer", "need": "confirmed order",
+            "source": "manual", "consent_to_follow_up": False
+        })
+        assert wf.status_code == 200, wf.text
+        workflow_id = wf.json()["id"]
+        stage_by_action = {
+            "confirm_order": "order_pending_confirmation",
+            "start_delivery": "ready_to_ship",
+            "mark_settled": "settlement_pending",
+        }
+        with main.db() as conn:
+            conn.execute(
+                "UPDATE ai_workflows SET stage=? WHERE id=? AND tenant_id=?",
+                (stage_by_action[action], workflow_id, tenant_id),
+            )
+
+        # A regular tenant user cannot assert approval in the request body.
+        denied = c.post(
+            f"/api/ai/workflows/{workflow_id}/advance", headers=h,
+            json={"action": action, "approved": True, "note": "client asserted approval"},
+        )
+        assert denied.status_code == 409, denied.text
+        assert expected_text in denied.json()["detail"]
+        with main.db() as conn:
+            current = conn.execute(
+                "SELECT stage FROM ai_workflows WHERE id=? AND tenant_id=?",
+                (workflow_id, tenant_id),
+            ).fetchone()["stage"]
+            approvals = conn.execute(
+                "SELECT COUNT(*) FROM ai_approvals WHERE tenant_id=? AND workflow_id=? AND action=?",
+                (tenant_id, workflow_id, action),
+            ).fetchone()[0]
+        assert current == stage_by_action[action]
+        assert approvals == 0
+
+    # An owner is also not allowed to fabricate customer/carrier/payment evidence.
+    with main.db() as conn:
+        set_owner_membership(conn, tenant_id, user_id, "owner", "active")
     wf = c.post("/api/ai/workflows", headers=h, json={
-        "customer_name": "Approval buyer", "need": "confirmed order",
+        "customer_name": "Owner buyer", "need": "confirmed order",
         "source": "manual", "consent_to_follow_up": False
     })
-    assert wf.status_code == 200, wf.text
     workflow_id = wf.json()["id"]
     with main.db() as conn:
         conn.execute(
             "UPDATE ai_workflows SET stage='order_pending_confirmation' WHERE id=? AND tenant_id=?",
             (workflow_id, tenant_id),
         )
-        pending_id = conn.execute(
-            "INSERT INTO ai_approvals(tenant_id,workflow_id,action,status) VALUES(?,?,?,'pending')",
-            (tenant_id, workflow_id, "manual_test_approval"),
-        ).lastrowid
-
-    # A normal tenant user cannot self-assert approval through the request body.
-    denied_advance = c.post(
-        f"/api/ai/workflows/{workflow_id}/advance", headers=h,
-        json={"action": "confirm_order", "approved": True, "note": "client asserted approval"},
-    )
-    assert denied_advance.status_code == 403, denied_advance.text
-    denied_decision = c.post(
-        f"/api/ai/approvals/{pending_id}/decide", headers=h,
-        json={"action": "decide", "approved": True, "note": "client asserted approval"},
-    )
-    assert denied_decision.status_code == 403, denied_decision.text
-    with main.db() as conn:
-        stage = conn.execute(
-            "SELECT stage FROM ai_workflows WHERE id=? AND tenant_id=?", (workflow_id, tenant_id)
-        ).fetchone()["stage"]
-        approval_status = conn.execute(
-            "SELECT status FROM ai_approvals WHERE id=? AND tenant_id=?", (pending_id, tenant_id)
-        ).fetchone()["status"]
-    assert stage == "order_pending_confirmation"
-    assert approval_status == "pending"
-
-    # Explicit, active tenant-scoped owner membership grants the approval capability.
-    with main.db() as conn:
-        set_owner_membership(conn, tenant_id, user_id, "owner", "active")
-    allowed_advance = c.post(
+    owner_attempt = c.post(
         f"/api/ai/workflows/{workflow_id}/advance", headers=h,
         json={"action": "confirm_order", "approved": True, "note": "owner approved"},
     )
-    assert allowed_advance.status_code == 200, allowed_advance.text
+    assert owner_attempt.status_code == 409, owner_attempt.text
     with main.db() as conn:
-        approved = conn.execute(
-            "SELECT status,decided_by FROM ai_approvals WHERE tenant_id=? AND workflow_id=? AND action='confirm_order'",
-            (tenant_id, workflow_id),
-        ).fetchone()
-    assert approved["status"] == "approved"
-    assert approved["decided_by"] == user_id
+        stage = conn.execute(
+            "SELECT stage FROM ai_workflows WHERE id=? AND tenant_id=?",
+            (workflow_id, tenant_id),
+        ).fetchone()["stage"]
+    assert stage == "order_pending_confirmation"
 
+    # Owner/admin membership still authorizes reviewing an internal approval request.
+    with main.db() as conn:
+        pending_id = conn.execute(
+            "INSERT INTO ai_approvals(tenant_id,workflow_id,action,status) VALUES(?,?,?,'pending')",
+            (tenant_id, workflow_id, "internal_review"),
+        ).lastrowid
     allowed_decision = c.post(
         f"/api/ai/approvals/{pending_id}/decide", headers=h,
         json={"action": "decide", "approved": True, "note": "owner reviewed"},
