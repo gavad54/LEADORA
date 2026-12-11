@@ -1762,31 +1762,37 @@ app.include_router(create_commercial_ops_router(db, user_from_header))
 
 
 # Independent owner registry and AI command-center extension (additive; tenant-scoped).
-def _owner_center_allowed(user):
+def _owner_center_membership_role(user):
     try:
         tenant_id = int(user.get("tenant_id"))
         user_id = int(user.get("id"))
         if tenant_id <= 0 or user_id <= 0:
-            return False
+            return None
         with db() as c:
             row = c.execute(
                 "SELECT role FROM owner_center_memberships "
                 "WHERE product_key='LEADORA' AND tenant_id=? AND user_id=? AND status='active'",
                 (tenant_id, user_id),
             ).fetchone()
-        return bool(row and row["role"] in ("owner", "admin"))
+        role = row["role"] if row else None
+        return role if role in ("owner", "admin", "auditor") else None
     except (TypeError, ValueError, sqlite3.OperationalError):
-        return False
+        return None
 
-def _owner_center_require(user):
-    if not _owner_center_allowed(user):
-        raise HTTPException(403, "این بخش فقط برای مالک تأییدشده محصول فعال است.")
+def _owner_center_require(user, write=False):
+    role = _owner_center_membership_role(user)
+    if role is None or (write and role not in ("owner", "admin")):
+        raise HTTPException(403, "دسترسی این عملیات برای نقش فعلی شما مجاز نیست.")
+    return role
 
 @app.get("/api/owner-center/profile")
 def owner_center_profile(user=Depends(user_from_header)):
-    _owner_center_require(user)
+    role = _owner_center_require(user)
+    capabilities = ["audit.read", "modules.read", "revenue.read", "ai.findings.read"]
+    if role in ("owner", "admin"):
+        capabilities.extend(["modules.manage", "revenue.manage", "ai.analyze"])
     return {"product":"LEADORA","owner_user_id":user["id"],"tenant_id":user["tenant_id"],
-            "capabilities":["modules.manage","revenue.manage","ai.review","audit.read"]}
+            "role":role,"capabilities":capabilities}
 
 @app.get("/api/owner-center/modules")
 def owner_center_modules(user=Depends(user_from_header)):
@@ -1806,7 +1812,7 @@ class OwnerModuleIn(BaseModel):
 
 @app.post("/api/owner-center/modules")
 def owner_center_create_module(body: OwnerModuleIn,user=Depends(user_from_header)):
-    _owner_center_require(user)
+    _owner_center_require(user, write=True)
     with db() as c:
         try:
             cur=c.execute("""INSERT INTO owner_center_modules(tenant_id,module_key,name,description,category,version,manifest_json,dependencies_json,created_by)
@@ -1835,7 +1841,7 @@ def _owner_center_unready_dependencies(conn, tenant_id, dependency_keys):
 
 @app.patch("/api/owner-center/modules/{module_key}")
 def owner_center_update_module(module_key:str,body:dict,user=Depends(user_from_header)):
-    _owner_center_require(user)
+    _owner_center_require(user, write=True)
     status=str(body.get("status",""))
     if status not in ("validating","enabled","suspended","deprecated"):
         raise HTTPException(422,"وضعیت نامعتبر است.")
@@ -1880,7 +1886,7 @@ class OwnerRevenueIn(BaseModel):
 
 @app.post("/api/owner-center/revenue-engines")
 def owner_center_create_revenue(body:OwnerRevenueIn,user=Depends(user_from_header)):
-    _owner_center_require(user)
+    _owner_center_require(user, write=True)
     with db() as c:
         for key in body.linked_modules:
             if not c.execute("SELECT 1 FROM owner_center_modules WHERE tenant_id=? AND module_key=?",(user["tenant_id"],key)).fetchone():
@@ -1898,7 +1904,7 @@ def owner_center_create_revenue(body:OwnerRevenueIn,user=Depends(user_from_heade
 
 @app.patch("/api/owner-center/revenue-engines/{engine_key}")
 def owner_center_update_revenue(engine_key:str,body:dict,user=Depends(user_from_header)):
-    _owner_center_require(user)
+    _owner_center_require(user, write=True)
     status=str(body.get("status",""))
     if status not in ("validating","enabled","suspended","deprecated"): raise HTTPException(422,"وضعیت نامعتبر است.")
     if status=="enabled" and body.get("owner_approved") is not True: raise HTTPException(409,"فعال‌سازی نیازمند تأیید صریح مالک است.")
@@ -1929,7 +1935,7 @@ def owner_center_ai_findings(user=Depends(user_from_header)):
 
 @app.post("/api/ai-command-center/analyze")
 def owner_center_ai_analyze(user=Depends(user_from_header)):
-    _owner_center_require(user)
+    _owner_center_require(user, write=True)
     tid=user["tenant_id"]; findings=[]
     with db() as c:
         modules=c.execute("SELECT module_key,status,dependencies_json FROM owner_center_modules WHERE tenant_id=?",(tid,)).fetchall()
