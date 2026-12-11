@@ -203,3 +203,15 @@ LEADORA مالک CRM، سرنخ‌یابی، بازاریابی و کمپین، 
 
 ### باقی‌مانده‌های مهاجرت
 مهاجرت‌های نسخه‌دار فوق فقط AI Command Center و Lead Discovery را پوشش می‌دهند. DDLهای راه‌اندازی در ماژول‌های procurement، commercial operations، distribution ERP، payroll، participation، pricing و accounting هنوز نیازمند ممیزی و انتقال مرحله‌ای به migration هستند. به‌ویژه جدول‌های مالی و دفترکل قدیمی نباید در جریان این کار حذف یا غیرفعال شوند.
+
+
+## 10. شواهد اعتبارسنجی آخرین چرخه — 2026-12-11
+
+- شاخه کاری: `feature/owner-ai-command-center`.
+- آخرین HEAD شاخه هنگام ثبت این گزارش: `579cf75c16a8c208730932d3dd4adf19071795b0`؛ آخرین تغییر پس از کد، پیوند دفتر ثبت در README است.
+- کد ICP و migration نسخه‌دار در commit `779dded9264152e8af04e908c0df1d1736e715f2` قرار دارد.
+- Regression/security run `48834183089`: SUCCESS؛ 142 آزمون موفق و 2 هشدار.
+- LEADORA CI run `48834182957`: SUCCESS؛ 142 آزمون موفق و 2 هشدار، Python compile، بررسی JavaScript صفحات، PWA manifest، Docker Compose و ساخت production Docker image موفق.
+- Android test APK run `48834182967`: SUCCESS؛ ساخت APK آزمایشی موفق. به‌علت PR بودن شاخه، artifact و GitHub Release عمداً منتشر نشدند.
+- PR #56 همچنان Draft و unmerged است؛ این شواهد، جایگزین بازبینی مستقل، نصب روی گوشی واقعی، UAT، اثبات backup/restore خارج از میزبان یا اثبات RLS دیتابیس زنده نیست.
+- هیچ merge، deployment، تغییر live DB، انتشار APK، تغییر secret/access، DNS یا هزینه‌ای انجام نشده است.
