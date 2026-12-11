@@ -6,6 +6,7 @@ import secrets
 import urllib.request
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 AGENTS = [
@@ -259,7 +260,12 @@ def create_router(db,user_from_header):
    c.execute("INSERT INTO ai_consent_requests(tenant_id,workflow_id,token_hash,expires_at) VALUES(?,?,?,datetime(CURRENT_TIMESTAMP,'+7 days'))",
     (tid,workflow_id,token_hash))
    audit(c,tid,"human",user["id"],"consent.request_created","workflow",workflow_id,{"expires_in_days":7,"token_disclosed_once":True})
-  return {"workflow_id":workflow_id,"consent_token":raw_token,"expires_in_days":7,"send_automatically":False,"note":"توکن را فقط از مسیر امن به خود مشتری بدهید؛ رضایت تا ثبت تصمیم مشتری فعال نمی‌شود."}
+  return {"workflow_id":workflow_id,"consent_token":raw_token,"consent_url":"/ai/consent#"+raw_token,"expires_in_days":7,"send_automatically":False,"note":"پیوند را از کانال امن به خود مشتری بدهید؛ رضایت تا ثبت تصمیم مشتری فعال نمی‌شود."}
+
+ @router.get("/ai/consent",response_class=HTMLResponse)
+ def customer_consent_page():
+  """Minimal public page; the token stays in the URL fragment and is posted in the request body."""
+  return HTMLResponse("""<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>تأیید رضایت پیگیری</title><style>body{font-family:Tahoma,Arial,sans-serif;background:#f2f5fb;color:#18243b;margin:0;padding:24px}.card{max-width:560px;margin:8vh auto;background:white;border:1px solid #dfe6f2;border-radius:16px;padding:24px;line-height:2}button{border:0;border-radius:9px;padding:12px 18px;margin:8px 4px;font:inherit;cursor:pointer;background:#2450a4;color:white}button.no{background:#e8edf7;color:#24334f}button:disabled{opacity:.5}.msg{margin-top:14px;padding:12px;background:#eef3ff;border-radius:9px;white-space:pre-wrap}</style><main class="card"><h2>درخواست رضایت برای پیگیری</h2><p>با انتخاب «موافقت»، اجازه می‌دهید شرکت از کانال انتخاب‌شده برای پیگیری درخواست شما با شما تماس بگیرد. این تصمیم قابل لغو است. هیچ پیام یا تماس خودکاری با این انتخاب ارسال نمی‌شود.</p><p>اگر این درخواست را انتظار نداشتید، هیچ گزینه‌ای را انتخاب نکنید و صفحه را ببندید.</p><button id="yes" onclick="decide(true)">موافقت با پیگیری</button><button id="no" class="no" onclick="decide(false)">عدم موافقت</button><div id="msg" class="msg">در حال بررسی پیوند…</div></main><script>const token=location.hash.slice(1);const msg=document.getElementById('msg');if(!token){msg.textContent='پیوند رضایت ناقص است؛ از فرستنده درخواست پیوند تازه کنید.';document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;}async function decide(consent){document.getElementById('yes').disabled=true;document.getElementById('no').disabled=true;try{const r=await fetch('/api/public/ai/consent',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({token,consent})});const d=await r.json();if(!r.ok)throw Error(d.detail||'ثبت تصمیم انجام نشد');msg.textContent=consent?'تصمیم شما ثبت شد. با موافقت شما، امکان پیگیری در محدوده درخواست فراهم است.':'عدم موافقت شما ثبت شد؛ پیگیری بعدی مجاز نیست.';history.replaceState(null,'',location.pathname);}catch(e){msg.textContent=e.message;document.getElementById('yes').disabled=false;document.getElementById('no').disabled=false;}}</script></html>""")
 
  @router.post("/api/public/ai/consent")
  def decide_customer_consent(body:ConsentDecisionIn):
