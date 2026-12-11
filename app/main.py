@@ -1819,6 +1819,20 @@ def owner_center_create_module(body: OwnerModuleIn,user=Depends(user_from_header
         row=c.execute("SELECT * FROM owner_center_modules WHERE id=?",(cur.lastrowid,)).fetchone()
     return {"module":dict(row)}
 
+def _owner_center_unready_dependencies(conn, tenant_id, dependency_keys):
+    unready = []
+    for dependency_key in dict.fromkeys(dependency_keys):
+        dependency = conn.execute(
+            "SELECT status FROM owner_center_modules WHERE tenant_id=? AND module_key=?",
+            (tenant_id, dependency_key),
+        ).fetchone()
+        if not dependency:
+            unready.append(dependency_key + " (ثبت‌نشده)")
+        elif dependency["status"] != "enabled":
+            unready.append(dependency_key + " (فعال‌نشده)")
+    return unready
+
+
 @app.patch("/api/owner-center/modules/{module_key}")
 def owner_center_update_module(module_key:str,body:dict,user=Depends(user_from_header)):
     _owner_center_require(user)
@@ -1828,9 +1842,19 @@ def owner_center_update_module(module_key:str,body:dict,user=Depends(user_from_h
     if status=="enabled" and body.get("owner_approved") is not True:
         raise HTTPException(409,"فعال‌سازی نیازمند تأیید صریح مالک است.")
     with db() as c:
-        cur=c.execute("UPDATE owner_center_modules SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND module_key=?",
+        existing=c.execute(
+            "SELECT dependencies_json FROM owner_center_modules WHERE tenant_id=? AND module_key=?",
+            (user["tenant_id"],module_key),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(404,"ماژول یافت نشد.")
+        if status=="enabled":
+            dependencies=json.loads(existing["dependencies_json"] or "[]")
+            unready=_owner_center_unready_dependencies(c,user["tenant_id"],dependencies)
+            if unready:
+                raise HTTPException(409,"فعال‌سازی ممکن نیست؛ ابتدا وابستگی‌ها را ثبت و فعال کنید: "+", ".join(unready))
+        c.execute("UPDATE owner_center_modules SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND module_key=?",
           (status,status,user["id"],user["tenant_id"],module_key))
-        if not cur.rowcount: raise HTTPException(404,"ماژول یافت نشد.")
         c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
           (user["tenant_id"],user["id"],"module."+status,"module",module_key,json.dumps({"status":status},ensure_ascii=False)))
         row=c.execute("SELECT * FROM owner_center_modules WHERE tenant_id=? AND module_key=?",(user["tenant_id"],module_key)).fetchone()
@@ -1879,9 +1903,18 @@ def owner_center_update_revenue(engine_key:str,body:dict,user=Depends(user_from_
     if status not in ("validating","enabled","suspended","deprecated"): raise HTTPException(422,"وضعیت نامعتبر است.")
     if status=="enabled" and body.get("owner_approved") is not True: raise HTTPException(409,"فعال‌سازی نیازمند تأیید صریح مالک است.")
     with db() as c:
-        cur=c.execute("UPDATE owner_center_revenue_engines SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND engine_key=?",
+        existing=c.execute(
+            "SELECT linked_modules_json FROM owner_center_revenue_engines WHERE tenant_id=? AND engine_key=?",
+            (user["tenant_id"],engine_key),
+        ).fetchone()
+        if not existing: raise HTTPException(404,"موتور درآمدی یافت نشد.")
+        if status=="enabled":
+            linked_modules=json.loads(existing["linked_modules_json"] or "[]")
+            unready=_owner_center_unready_dependencies(c,user["tenant_id"],linked_modules)
+            if unready:
+                raise HTTPException(409,"فعال‌سازی موتور درآمدی ممکن نیست؛ ماژول‌های مرتبط باید فعال باشند: "+", ".join(unready))
+        c.execute("UPDATE owner_center_revenue_engines SET status=?,approved_by=CASE WHEN ?='enabled' THEN ? ELSE approved_by END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND engine_key=?",
           (status,status,user["id"],user["tenant_id"],engine_key))
-        if not cur.rowcount: raise HTTPException(404,"موتور درآمدی یافت نشد.")
         c.execute("INSERT INTO owner_center_audit(tenant_id,actor_id,action,target_type,target_key,after_json) VALUES(?,?,?,?,?,?)",
           (user["tenant_id"],user["id"],"revenue."+status,"revenue_engine",engine_key,json.dumps({"status":status},ensure_ascii=False)))
         row=c.execute("SELECT * FROM owner_center_revenue_engines WHERE tenant_id=? AND engine_key=?",(user["tenant_id"],engine_key)).fetchone()
