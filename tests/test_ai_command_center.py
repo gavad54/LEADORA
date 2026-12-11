@@ -36,6 +36,8 @@ def test_ai_workflows_are_tenant_isolated_and_transitions_guarded():
     wid = created.json()["id"]
     assert len(c.get("/api/ai/workflows", headers=a).json()) == 1
     assert c.get("/api/ai/workflows", headers=b).json() == []
+    foreign_consent = c.post(f"/api/ai/consent-requests/{wid}", headers=b, json={})
+    assert foreign_consent.status_code == 404
     bad_jump = c.post(f"/api/ai/workflows/{wid}/advance", headers=a, json={
         "action": "start_picking", "approved": False, "note": ""
     })
@@ -417,3 +419,21 @@ def test_existing_consent_table_migrates_to_allow_revoked_status(tmp_path):
     assert tuple(migrated) == (7, 11, "legacy-token-hash", "revoked")
     assert "'revoked'" in schema
     connection.close()
+
+def test_customer_declining_consent_keeps_followups_blocked():
+    c = TestClient(app)
+    h = _workspace(c, str(os.getpid()) + "-consent-decline")
+    wf = c.post("/api/ai/workflows", headers=h, json={
+        "customer_name": "Declining Buyer", "need": "bulk packaging", "source": "website"
+    })
+    wid = wf.json()["id"]
+    request = c.post(f"/api/ai/consent-requests/{wid}", headers=h, json={})
+    token = request.json()["consent_token"]
+    decision = c.post("/api/public/ai/consent", json={"token": token, "consent": False})
+    assert decision.status_code == 200
+    assert decision.json()["status"] == "declined"
+    denied = c.post("/api/ai/followups", headers=h, json={
+        "workflow_id": wid, "due_in_minutes": 0, "channel": "email"
+    })
+    assert denied.status_code == 409
+
