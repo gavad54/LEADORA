@@ -15,6 +15,11 @@ def set_owner_membership(connection: sqlite3.Connection, tenant_id: int, user_id
     tenant = connection.execute("SELECT 1 FROM tenants WHERE id=?", (tenant_id,)).fetchone()
     if not tenant:
         raise ValueError("tenant_not_found")
+    member = connection.execute(
+        "SELECT 1 FROM users WHERE id=? AND tenant_id=?", (user_id, tenant_id)
+    ).fetchone()
+    if not member:
+        raise ValueError("user_not_in_tenant")
     connection.execute(
         """INSERT INTO owner_center_memberships(product_key,tenant_id,user_id,role,status)
            VALUES('LEADORA',?,?,?,?)
