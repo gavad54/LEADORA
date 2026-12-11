@@ -27,7 +27,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest httpx playwright
       - name: Install Chromium for browser regression tests
-        run: python -m playwright install --with-deps chromium
+        run: python -m playwright install chromium
       - name: Compile Python sources
         run: python -m compileall -q app
       - name: Run regression and security tests
