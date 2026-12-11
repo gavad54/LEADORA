@@ -97,3 +97,32 @@ def test_ai_consent_migration_preserves_pending_rows_and_adds_revoked_state(tmp_
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_consent_requests'"
         ).fetchone()["sql"]
         assert "'revoked'" in schema.lower()
+
+
+def test_ai_schema_migration_rolls_back_partial_ddl_and_version(tmp_path, monkeypatch):
+    import app.ai_command_center_migration as migration
+
+    broken = tmp_path / "broken-ai.sql"
+    broken.write_text(
+        "CREATE TABLE ai_partial_migration_artifact(id INTEGER PRIMARY KEY);\\n"
+        "THIS IS NOT VALID SQL;\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(migration, "MIGRATION_FILE", broken)
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+
+    import pytest
+    with pytest.raises(sqlite3.OperationalError):
+        migration.apply_ai_command_center_migration(connection)
+
+    artifact = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_partial_migration_artifact'"
+    ).fetchone()
+    version = connection.execute(
+        "SELECT 1 FROM leadora_schema_migrations WHERE version=?",
+        (migration.MIGRATION_VERSION,),
+    ).fetchone()
+    assert artifact is None
+    assert version is None
+    connection.close()
