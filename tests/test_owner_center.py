@@ -428,3 +428,73 @@ def test_owner_membership_rejects_user_from_different_tenant(owner_client):
         with pytest.raises(ValueError, match="user_not_in_tenant"):
             set_owner_membership(conn, 2, 9001, "owner", "active")
 
+
+
+def test_evaluation_profile_is_owner_configurable_tenant_scoped_and_audited(owner_client):
+    client, main, _ = owner_client
+    defaults = client.get("/api/ai/evaluations/profile")
+    assert defaults.status_code == 200
+    assert defaults.json()["configured"] is False
+    assert defaults.json()["defaults_are_proposed"] is True
+    assert sum(defaults.json()["weights"].values()) == 100
+
+    weights = {
+        "purchase_value_trend": 20,
+        "loyalty": 15,
+        "satisfaction_feedback": 15,
+        "interaction": 10,
+        "operational_cooperation": 15,
+        "need_product_fit": 10,
+        "development_opportunity": 15,
+    }
+    updated = client.put("/api/ai/evaluations/profile", json={
+        "weights": weights, "band_thresholds": [92, 82, 72, 52]
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["version"] == 1
+    assert updated.json()["weights"] == weights
+
+    reloaded = client.get("/api/ai/evaluations/profile")
+    assert reloaded.status_code == 200
+    assert reloaded.json()["configured"] is True
+    assert reloaded.json()["version"] == 1
+    assert reloaded.json()["band_thresholds"] == [92, 82, 72, 52]
+
+    with main.db() as conn:
+        event = conn.execute(
+            "SELECT event_type,detail_json FROM ai_audit_events "
+            "WHERE tenant_id=1 AND event_type='evaluation.profile.updated' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert event is not None
+        assert '"version": 1' in event["detail_json"]
+
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9003, "tenant_id": 2}
+    foreign = client.get("/api/ai/evaluations/profile")
+    assert foreign.status_code == 200
+    assert foreign.json()["configured"] is False
+
+
+def test_evaluation_profile_requires_owner_admin_and_valid_weights(owner_client):
+    client, main, _ = owner_client
+    from app.owner_membership import set_owner_membership
+    with main.db() as conn:
+        set_owner_membership(conn, 1, 9002, "auditor", "active")
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9002, "tenant_id": 1}
+    denied = client.put("/api/ai/evaluations/profile", json={
+        "weights": {
+            "purchase_value_trend": 20, "loyalty": 15, "satisfaction_feedback": 15,
+            "interaction": 10, "operational_cooperation": 15, "need_product_fit": 10,
+            "development_opportunity": 15
+        }
+    })
+    assert denied.status_code == 403
+
+    main.app.dependency_overrides[main.user_from_header] = lambda: {"id": 9001, "tenant_id": 1}
+    invalid = client.put("/api/ai/evaluations/profile", json={
+        "weights": {
+            "purchase_value_trend": 20, "loyalty": 15, "satisfaction_feedback": 15,
+            "interaction": 10, "operational_cooperation": 15, "need_product_fit": 10,
+            "development_opportunity": 10
+        }
+    })
+    assert invalid.status_code == 422
