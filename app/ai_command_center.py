@@ -452,7 +452,7 @@ def create_router(db,user_from_header):
     spec=plan.get(w["stage"])
     if not spec: continue
     agent,task_type,priority=spec
-    exists=c.execute("SELECT id FROM ai_agent_tasks WHERE tenant_id=? AND workflow_id=? AND task_type=? AND status IN ('queued','blocked','needs_human')",(tid,w["id"],task_type)).fetchone()
+    exists=c.execute("SELECT id FROM ai_agent_tasks WHERE tenant_id=? AND workflow_id=? AND task_type=? AND status!='failed'",(tid,w["id"],task_type)).fetchone()
     if exists: continue
     cur=c.execute("INSERT INTO ai_agent_tasks(tenant_id,workflow_id,agent_id,task_type,priority,input_json) VALUES(?,?,?,?,?,?)",(tid,w["id"],agent,task_type,priority,json.dumps({"stage":w["stage"],"customer_name":w["customer_name"],"need":w["need"],"consent_to_follow_up":bool(w["consent_to_follow_up"])},ensure_ascii=False)))
     created.append(cur.lastrowid)
