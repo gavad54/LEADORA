@@ -130,3 +130,45 @@ def test_lead_discovery_scoring_migration_is_versioned_and_idempotent(tmp_path):
     assert connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lead_discovery_profiles'").fetchone()
     assert connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='discovered_lead_scores'").fetchone()
     connection.close()
+
+
+def test_http_connection_uses_the_ip_that_was_validated(monkeypatch):
+    import socket
+    import app.lead_discovery as discovery
+
+    calls = []
+    class DummySocket:
+        def close(self):
+            pass
+
+    def fake_create_connection(address, timeout=None, source_address=None):
+        calls.append(address)
+        return DummySocket()
+
+    monkeypatch.setattr(discovery.socket, "create_connection", fake_create_connection)
+    connection = discovery._PinnedHTTPConnection("example.org", 80, "93.184.216.34", timeout=3)
+    connection.connect()
+    assert calls == [("93.184.216.34", 80)]
+
+
+def test_https_connection_uses_validated_ip_and_original_hostname_for_tls(monkeypatch):
+    import app.lead_discovery as discovery
+
+    calls = []
+    class DummySocket:
+        pass
+    class DummyContext:
+        def wrap_socket(self, sock, server_hostname):
+            calls.append(("tls", server_hostname))
+            return sock
+
+    def fake_create_connection(address, timeout=None, source_address=None):
+        calls.append(("tcp", address))
+        return DummySocket()
+
+    monkeypatch.setattr(discovery.socket, "create_connection", fake_create_connection)
+    connection = discovery._PinnedHTTPSConnection(
+        "example.org", 443, "93.184.216.34", timeout=3, context=DummyContext()
+    )
+    connection.connect()
+    assert calls == [("tcp", ("93.184.216.34", 443)), ("tls", "example.org")]
