@@ -51,7 +51,6 @@ jobs:
           LEADORA_BASE_URL: ${{ github.event_name == 'pull_request' && 'https://example.invalid/' || 'https://leadora-web-production.up.railway.app/' }}
         run: gradle --no-daemon --stacktrace assembleDebug
       - name: Verify and prepare APK
-        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -62,7 +61,6 @@ jobs:
           sha256sum release/LEADORA-Android.apk > release/LEADORA-Android.apk.sha256
           file release/LEADORA-Android.apk
       - name: Upload build artifact
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: LEADORA-Android-APK
