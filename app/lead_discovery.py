@@ -20,6 +20,15 @@ class DiscoverIn(BaseModel):
     keywords: list[str] = Field(default_factory=list, max_length=30)
     limit: int = Field(default=10, ge=1, le=25)
 
+class IdealCustomerProfileIn(BaseModel):
+    industry: str = Field(default="", max_length=160)
+    markets: list[str] = Field(default_factory=list, max_length=12)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    target_types: list[str] = Field(default_factory=lambda: ["customers", "suppliers"], max_length=2)
+
+class ScoreLeadsIn(BaseModel):
+    lead_ids: list[int] = Field(default_factory=list, max_length=300)
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl): return None
 
@@ -130,21 +139,63 @@ def _search_tavily(query, limit):
     except Exception:
         raise HTTPException(502,"سرویس جست‌وجوی وب تنظیم شده اما در دسترس نیست؛ وضعیت TAVILY_API_KEY و اتصال سرور را بررسی کنید.")
 
+def _normalize_match_text(value):
+    value = _clean(value).casefold()
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\u0600-\u06FF]+", " ", value)).strip()
+
+
+def _score_discovered_lead(lead, profile, profile_version):
+    haystack = _normalize_match_text(" ".join(str(lead.get(k, "") or "") for k in ("name", "url", "summary", "lead_type")))
+    industry = _clean(profile.get("industry", ""))
+    industry_terms = [x for x in _normalize_match_text(industry).split() if len(x) > 2]
+    matched_industry = [x for x in industry_terms if x in haystack]
+    keywords = [_clean(x) for x in profile.get("keywords", [])]
+    matched_keywords = [x for x in keywords if _normalize_match_text(x) and _normalize_match_text(x) in haystack]
+    markets = [_clean(x) for x in profile.get("markets", [])]
+    matched_markets = [x for x in markets if _normalize_match_text(x) and _normalize_match_text(x) in haystack]
+    target_types = profile.get("target_types", [])
+    type_match = not target_types or lead.get("lead_type") in target_types
+
+    possible = 10
+    earned = 10 if type_match else 0
+    points = {"target_type": earned}
+    if industry_terms:
+        possible += 30
+        points["industry"] = 30 if matched_industry else 0
+        earned += points["industry"]
+    if keywords:
+        possible += 45
+        points["keywords"] = round(45 * len(matched_keywords) / len(keywords))
+        earned += points["keywords"]
+    if markets:
+        possible += 15
+        points["markets"] = 15 if matched_markets else 0
+        earned += points["markets"]
+    fit_score = max(0, min(100, round(100 * earned / possible)))
+    quality_fields = ("name", "url", "summary", "source")
+    quality_score = round(100 * sum(bool(str(lead.get(k, "") or "").strip()) for k in quality_fields) / len(quality_fields))
+    band = "high" if fit_score >= 75 else "medium" if fit_score >= 45 else "low"
+    explanation = {
+        "matched_industry_terms": matched_industry,
+        "missing_industry_terms": [x for x in industry_terms if x not in matched_industry],
+        "matched_keywords": matched_keywords,
+        "missing_keywords": [x for x in keywords if x not in matched_keywords],
+        "matched_markets": matched_markets,
+        "missing_markets": [x for x in markets if x not in matched_markets],
+        "target_type_match": type_match,
+        "points": points,
+        "max_points": possible,
+        "method": "tenant_configured_rules_v1",
+    }
+    return {"fit_score": fit_score, "quality_score": quality_score, "score_band": band,
+            "explanation": explanation, "profile_version": profile_version}
+
+
 def install_lead_discovery(app, db, user_from_header, ROOT):
+    from .lead_discovery_migration import apply_lead_discovery_migration
+
     with db() as c:
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS lead_discovery_runs(
-          id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-          goal TEXT NOT NULL, profile_json TEXT NOT NULL, queries_json TEXT NOT NULL,
-          provider TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-        CREATE TABLE IF NOT EXISTS discovered_leads(
-          id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, run_id INTEGER,
-          name TEXT NOT NULL, url TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
-          lead_type TEXT NOT NULL DEFAULT 'unknown', source TEXT NOT NULL DEFAULT 'web_search',
-          status TEXT NOT NULL DEFAULT 'new', confidence REAL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          UNIQUE(tenant_id,url));
-        CREATE INDEX IF NOT EXISTS idx_discovered_leads_tenant_status ON discovered_leads(tenant_id,status);
-        """)
+        apply_lead_discovery_migration(c)
     @app.get("/lead-discovery")
     def lead_discovery_page():
         return FileResponse(ROOT/"static"/"lead-discovery.html")
@@ -155,6 +206,71 @@ def install_lead_discovery(app, db, user_from_header, ROOT):
                 "source_types":["website","store","app","chat","text"],
                 "max_sources":10,"max_results":25,
                 "message":"بدون کلید جست‌وجوی وب، تحلیل منابع واردشده و ساخت عبارت‌های جست‌وجو فعال است؛ کشف آنلاین تا تنظیم TAVILY_API_KEY فعال نمی‌شود."}
+    @app.get("/api/lead-discovery/profile")
+    def get_ideal_customer_profile(u=Depends(user_from_header)):
+        with db() as c:
+            row = c.execute("SELECT profile_json,version,updated_at FROM lead_discovery_profiles WHERE tenant_id=?", (u["tenant_id"],)).fetchone()
+        if not row:
+            return {"configured": False, "profile": None, "version": 0}
+        return {"configured": True, "profile": json.loads(row["profile_json"]),
+                "version": row["version"], "updated_at": row["updated_at"]}
+
+    @app.put("/api/lead-discovery/profile")
+    def put_ideal_customer_profile(body: IdealCustomerProfileIn, u=Depends(user_from_header)):
+        industry = _clean(body.industry)[:160]
+        markets = list(dict.fromkeys(_clean(x)[:100] for x in body.markets if _clean(x)))
+        keywords = list(dict.fromkeys(_clean(x)[:120] for x in body.keywords if _clean(x)))
+        target_types = list(dict.fromkeys(body.target_types))
+        if any(x not in ("customers", "suppliers") for x in target_types):
+            raise HTTPException(422, "نوع هدف فقط می‌تواند customers یا suppliers باشد.")
+        if not (industry or markets or keywords):
+            raise HTTPException(422, "حداقل یکی از صنعت، بازار هدف یا کلیدواژه‌ها باید مشخص شود.")
+        profile = {"industry": industry, "markets": markets, "keywords": keywords, "target_types": target_types}
+        with db() as c:
+            current = c.execute("SELECT version FROM lead_discovery_profiles WHERE tenant_id=?", (u["tenant_id"],)).fetchone()
+            version = int(current["version"]) + 1 if current else 1
+            c.execute("""INSERT INTO lead_discovery_profiles(tenant_id,profile_json,version)
+              VALUES(?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET profile_json=excluded.profile_json,
+              version=excluded.version,updated_at=CURRENT_TIMESTAMP""",
+              (u["tenant_id"], json.dumps(profile, ensure_ascii=False), version))
+            c.execute("INSERT INTO audit_log(tenant_id,action) VALUES(?,?)",
+                      (u["tenant_id"], "lead_discovery.profile.updated:v" + str(version)))
+        return {"configured": True, "profile": profile, "version": version}
+
+    @app.post("/api/lead-discovery/score")
+    def score_discovered_leads(body: ScoreLeadsIn, u=Depends(user_from_header)):
+        with db() as c:
+            profile_row = c.execute("SELECT profile_json,version FROM lead_discovery_profiles WHERE tenant_id=?", (u["tenant_id"],)).fetchone()
+            if not profile_row:
+                raise HTTPException(409, "ابتدا پروفایل مشتری ایده‌آل این شرکت را ثبت کنید.")
+            profile = json.loads(profile_row["profile_json"])
+            version = int(profile_row["version"])
+            if body.lead_ids:
+                placeholders = ",".join("?" for _ in body.lead_ids)
+                rows = c.execute("SELECT id,name,url,summary,lead_type,source FROM discovered_leads WHERE tenant_id=? AND id IN (" + placeholders + ") ORDER BY id DESC",
+                                 [u["tenant_id"], *body.lead_ids]).fetchall()
+            else:
+                rows = c.execute("SELECT id,name,url,summary,lead_type,source FROM discovered_leads WHERE tenant_id=? ORDER BY id DESC LIMIT 300",
+                                 (u["tenant_id"],)).fetchall()
+            results = []
+            for row in rows:
+                lead = dict(row)
+                scored = _score_discovered_lead(lead, profile, version)
+                c.execute("""INSERT INTO discovered_lead_scores
+                  (tenant_id,lead_id,profile_version,fit_score,quality_score,score_band,explanation_json)
+                  VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,lead_id,profile_version) DO UPDATE SET
+                  fit_score=excluded.fit_score,quality_score=excluded.quality_score,
+                  score_band=excluded.score_band,explanation_json=excluded.explanation_json,
+                  scored_at=CURRENT_TIMESTAMP""",
+                  (u["tenant_id"], lead["id"], version, scored["fit_score"], scored["quality_score"],
+                   scored["score_band"], json.dumps(scored["explanation"], ensure_ascii=False)))
+                results.append({"id": lead["id"], "name": lead["name"], **scored})
+            c.execute("INSERT INTO audit_log(tenant_id,action) VALUES(?,?)",
+                      (u["tenant_id"], "lead_discovery.leads.scored:" + str(len(results))))
+        results.sort(key=lambda x: (-x["fit_score"], x["name"].casefold()))
+        return {"profile_version": version, "scored_count": len(results), "results": results,
+                "message": "امتیاز تناسب بر اساس معیارهای ثبت‌شده همین شرکت محاسبه شد؛ این امتیاز تضمین خرید یا اعتبارسنجی حقوقی نیست."}
+
     @app.post("/api/lead-discovery/run")
     def run_discovery(p:DiscoverIn,u=Depends(user_from_header)):
         with db() as c:

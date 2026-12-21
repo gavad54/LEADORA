@@ -2,12 +2,24 @@ plugins {
     id 'com.android.application'
 }
 
+def leadoraBaseUrl = providers.gradleProperty("LEADORA_BASE_URL")
+    .orElse(providers.environmentVariable("LEADORA_BASE_URL"))
+    .orElse("https://leadora-web-production.up.railway.app/")
+    .get()
+def leadoraBaseUri = new URI(leadoraBaseUrl)
+if (leadoraBaseUri.scheme != "https" || !leadoraBaseUri.host) {
+    throw new GradleException("LEADORA_BASE_URL must be an absolute HTTPS URL")
+}
+def escapedLeadoraBaseUrl = leadoraBaseUrl.replace("\\", "\\\\").replace('"', '\\"')
 def releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
 def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
 def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
 def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 
 android {
+    buildFeatures {
+        buildConfig true
+    }
     namespace 'com.leadora.app'
     compileSdk 35
 
@@ -15,6 +27,7 @@ android {
         applicationId 'com.leadora.app'
         minSdk 23
         targetSdk 35
+    buildConfigField "String", "LEADORA_BASE_URL", "\"${escapedLeadoraBaseUrl}\""
         versionCode 1
         versionName '1.0.0'
     }

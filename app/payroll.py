@@ -193,10 +193,10 @@ def create_router(db, user_dep):
                 receipts_period=0;returns_period=0
                 outstanding_basis=0
                 for sale in sales:
-                    receipts_all=c.execute("SELECT COALESCE(SUM(amount_minor),0) FROM dist_customer_receipts WHERE tenant_id=? AND order_id=?",(t,sale["id"])).fetchone()[0]
+                    receipts_all=c.execute("SELECT COALESCE(SUM(amount_minor),0) FROM dist_customer_receipts WHERE tenant_id=? AND order_id=? AND txn_date<?",(t,sale["id"],end)).fetchone()[0]
                     returns_all_one=c.execute("""SELECT COALESCE(SUM(l.revenue_minor),0) FROM dist_sales_return_lines l
                       JOIN dist_sales_returns r ON r.id=l.return_id AND r.tenant_id=l.tenant_id
-                      WHERE r.tenant_id=? AND r.order_id=? AND r.status='APPROVED'""",(t,sale["id"])).fetchone()[0]
+                      WHERE r.tenant_id=? AND r.order_id=? AND r.status='APPROVED' AND r.return_date<?""",(t,sale["id"],end)).fetchone()[0]
                     outstanding_basis+=max(0,sale["total_minor"]-receipts_all-returns_all_one)
                 if order_ids:
                     marks=",".join("?" for _ in order_ids)

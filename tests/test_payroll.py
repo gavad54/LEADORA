@@ -90,3 +90,50 @@ def test_payroll_rejects_invalid_period_and_duplicate_invoice_assignment(tmp_pat
     assert c.post("/api/payroll/assignments", json=payload).status_code == 200
     assert c.post("/api/payroll/assignments", json={**payload, "employee_id": e2["id"]}).status_code == 409
     assert c.post("/api/payroll/runs", json={"period": "2026-13"}).status_code == 422
+
+
+def test_credit_sales_commission_uses_receipts_and_returns_as_of_period_end(tmp_path):
+    db = factory(tmp_path / "payroll-credit-cutoff.sqlite")
+    c = payroll_client(db, 1)
+    sale = c.post("/api/distribution/sales", json={
+        "order_no": "SO-CREDIT-CUTOFF", "customer_id": 1, "order_date": "2026-10-20",
+        "lines": [{"product_id": 1, "quantity": 2, "unit_price": "50.00"}],
+    })
+    assert sale.status_code == 200, sale.text
+    order_id = sale.json()["id"]
+    assert c.post(f"/api/distribution/sales/{order_id}/post").status_code == 200
+
+    employee = c.post("/api/payroll/employees", json={
+        "employee_no": "EMP-CREDIT", "full_name": "Credit Sales Person", "fixed_salary": "0",
+    })
+    assert employee.status_code == 200, employee.text
+    employee_id = employee.json()["id"]
+    assert c.post(f"/api/payroll/employees/{employee_id}/commission-rule", json={
+        "basis": "CREDIT_SALES", "rate_percent": "10",
+    }).status_code == 200
+    assert c.post("/api/payroll/assignments", json={
+        "order_id": order_id, "employee_id": employee_id,
+    }).status_code == 200
+
+    # These events occur after October's period end and must not rewrite October's
+    # historical outstanding-sales commission basis.
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO dist_customer_receipts(tenant_id,order_id,account_id,txn_date,amount_minor,reference) VALUES(1,?,0,'2026-11-05',2000,'future-receipt')",
+            (order_id,),
+        )
+        return_id = conn.execute(
+            "INSERT INTO dist_sales_returns(tenant_id,order_id,return_no,return_date,status) VALUES(1,?,'RET-FUTURE','2026-11-10','APPROVED')",
+            (order_id,),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO dist_sales_return_lines(tenant_id,return_id,product_id,quantity,revenue_minor,cost_minor) VALUES(1,?,?,1,1000,500)",
+            (return_id, 1),
+        )
+
+    run = c.post("/api/payroll/runs", json={"period": "2026-10"})
+    assert run.status_code == 200, run.text
+    line = run.json()["lines"][0]
+    assert line["commission_basis"] == "CREDIT_SALES"
+    assert line["basis_amount"] == "100.00"
+    assert line["commission"] == "10.00"
