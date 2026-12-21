@@ -23,6 +23,42 @@ def test_ai_command_center_and_agent_registry_are_authenticated():
     assert len(data["agents"]) >= 12
     assert c.get("/api/ai/command-center", headers=h).json()["summary"]["workflows_total"] == 0
 
+def test_client_cannot_forge_human_actor_in_workflow_audit():
+    from app import main
+
+    c = TestClient(app)
+    suffix = str(os.getpid()) + "-audit-actor"
+    h = _workspace(c, suffix)
+    email = "ai-" + suffix + "@example.com"
+    created = c.post("/api/ai/workflows", headers=h, json={
+        "customer_name": "Audit buyer", "need": "bulk supplies",
+        "source": "manual", "consent_to_follow_up": False
+    })
+    assert created.status_code == 200, created.text
+    workflow_id = created.json()["id"]
+
+    advanced = c.post(
+        f"/api/ai/workflows/{workflow_id}/advance", headers=h,
+        json={"action": "qualify", "approved": True, "note": "forged approval"},
+    )
+    assert advanced.status_code == 200, advanced.text
+
+    with main.db() as conn:
+        account = conn.execute(
+            "SELECT tenant_id FROM users WHERE email=?", (email,)
+        ).fetchone()
+        assert account is not None
+        event = conn.execute(
+            "SELECT actor_type,actor_id FROM ai_audit_events "
+            "WHERE tenant_id=? AND event_type='workflow.advanced' AND entity_id=? "
+            "ORDER BY id DESC LIMIT 1",
+            (int(account["tenant_id"]), workflow_id),
+        ).fetchone()
+    assert event is not None
+    assert event["actor_type"] == "ai"
+    assert event["actor_id"] is None
+
+
 def test_ai_workflows_are_tenant_isolated_and_transitions_guarded():
     c = TestClient(app)
     suffix = str(os.getpid()) + "-wf"
