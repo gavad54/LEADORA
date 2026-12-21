@@ -308,6 +308,7 @@ def test_unverified_external_facts_cannot_be_approved_by_owner_or_regular_user()
     for action, expected_text in [
         ("confirm_order", "تأیید سفارش باید از خود مشتری"),
         ("start_delivery", "اتصال شرکت حمل"),
+        ("mark_delivered", "مدرک تحویل"),
         ("mark_settled", "رسید معتبر"),
     ]:
         wf = c.post("/api/ai/workflows", headers=h, json={
@@ -319,6 +320,7 @@ def test_unverified_external_facts_cannot_be_approved_by_owner_or_regular_user()
         stage_by_action = {
             "confirm_order": "order_pending_confirmation",
             "start_delivery": "ready_to_ship",
+            "mark_delivered": "in_delivery",
             "mark_settled": "settlement_pending",
         }
         with main.db() as conn:
