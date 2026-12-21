@@ -466,7 +466,8 @@ def create_router(db,user_from_header):
    c.execute("UPDATE ai_workflows SET stage=?,human_required=?,next_action=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?",(stage,int(human_required),next_action,workflow_id,tid))
    if human:
     c.execute("INSERT INTO ai_approvals(tenant_id,workflow_id,action,status,requested_by,note) VALUES(?,?,?,'pending','ai',?)",(tid,workflow_id,body.action,body.note))
-   audit(c,tid,"human" if body.approved else "ai",user["id"] if body.approved else None,"workflow.advanced","workflow",workflow_id,{"action":body.action,"stage":stage,"approved":body.approved})
+   # Client-supplied approval flags are untrusted; only the authenticated approval endpoint may attribute a human actor.
+   audit(c,tid,"ai",None,"workflow.advanced","workflow",workflow_id,{"action":body.action,"stage":stage,"client_claimed_approval":body.approved})
   return {"id":workflow_id,"stage":stage,"stage_label":LABELS[stage],"human_required":human_required,"next_action":next_action,"external_action_executed":False}
  @router.get("/api/ai/approvals")
  def approvals(user=Depends(user_from_header)):
