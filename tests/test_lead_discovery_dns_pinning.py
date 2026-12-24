@@ -65,3 +65,70 @@ def test_pinned_https_connection_uses_validated_ip_and_original_tls_hostname(mon
         ("sni", "example.com"),
     ]
     connection.close()
+
+
+
+@pytest.mark.parametrize(
+    ("scheme", "port", "expected"),
+    [
+        ("http", 80, "example.com"),
+        ("https", 443, "example.com"),
+        ("http", 443, "example.com:443"),
+        ("https", 80, "example.com:80"),
+        ("http", 8080, "example.com:8080"),
+        ("https", 8443, "example.com:8443"),
+        ("http", 80, "[2001:4860:4860::8888]"),
+        ("https", 443, "[2001:4860:4860::8888]"),
+        ("https", 8443, "[2001:4860:4860::8888]:8443"),
+    ],
+)
+def test_host_header_formats_domain_and_ipv6_authorities(scheme, port, expected):
+    host = "2001:4860:4860::8888" if expected.startswith("[") else "example.com"
+    assert discovery._http_host_header(host, scheme, port) == expected
+
+
+def test_redirect_to_private_address_is_rejected_before_a_second_connection(monkeypatch):
+    first_url = discovery.urllib.parse.urlsplit("https://example.com/start")
+    resolutions = []
+    connections = []
+
+    def fake_resolve(raw):
+        resolutions.append(raw)
+        if len(resolutions) == 1:
+            return first_url, ("93.184.216.34",)
+        raise HTTPException(422, "نشانی‌های خصوصی، محلی یا رزروشده قابل دریافت نیستند.")
+
+    class FakeResponse:
+        status = 302
+
+        def getheader(self, name):
+            return "http://127.0.0.1/admin" if name == "Location" else None
+
+        def read(self, amount=None):
+            return b""
+
+    class FakeConnection:
+        def __init__(self, host, port, addresses, timeout=7):
+            connections.append((host, port, addresses))
+
+        def request(self, method, target, headers):
+            pass
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(discovery, "_resolve_public_url", fake_resolve)
+    monkeypatch.setattr(discovery, "_PinnedHTTPSConnection", FakeConnection)
+
+    with pytest.raises(HTTPException) as error:
+        discovery._fetch_public_page("https://example.com/start")
+
+    assert error.value.status_code == 422
+    assert resolutions == [
+        "https://example.com/start",
+        "http://127.0.0.1/admin",
+    ]
+    assert connections == [("example.com", 443, ("93.184.216.34",))]
