@@ -121,6 +121,13 @@ class _PinnedHTTPSConnection(_PinnedHTTPConnection):
         self.sock = context.wrap_socket(sock, server_hostname=self.host)
 
 
+def _http_host_header(host, scheme, port):
+    """Format the HTTP authority, including IPv6 brackets and non-default ports."""
+    authority_host = f"[{host}]" if ":" in host else host
+    default_port = 80 if scheme == "http" else 443
+    return authority_host if port == default_port else f"{authority_host}:{port}"
+
+
 def _fetch_public_page(raw):
     current = raw
     for _ in range(4):
@@ -134,7 +141,7 @@ def _fetch_public_page(raw):
             connection.request("GET", target, headers={
                 "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml;q=0.9",
-                "Host": host if port in (80, 443) else f"{host}:{port}",
+                "Host": _http_host_header(host, u.scheme, port),
                 "Connection": "close",
             })
             response = connection.getresponse()
