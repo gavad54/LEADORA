@@ -1,5 +1,5 @@
 """Tenant-isolated lead discovery from user-provided public business sources."""
-import os, re, json, html, socket, ipaddress, hashlib, urllib.request, urllib.parse, urllib.error
+import os, re, json, html, socket, ipaddress, hashlib, http.client, ssl, urllib.request, urllib.parse, urllib.error
 from html.parser import HTMLParser
 from datetime import datetime, timezone
 from fastapi import Depends, HTTPException
@@ -53,48 +53,99 @@ class PageParser(HTMLParser):
         if len(self.text)<8000:self.text.append(value)
 
 def _validate_public_url(raw):
-    try: u=urllib.parse.urlsplit(raw.strip())
-    except Exception: raise HTTPException(422,"نشانی منبع معتبر نیست.")
+    """Resolve once and return only globally routable addresses for the pinned connection."""
+    try:
+        u=urllib.parse.urlsplit(raw.strip())
+    except Exception:
+        raise HTTPException(422,"نشانی منبع معتبر نیست.")
     if u.scheme not in ("http","https") or not u.hostname or u.username or u.password:
         raise HTTPException(422,"فقط نشانی عمومی HTTP/HTTPS پذیرفته می‌شود.")
     host=u.hostname.rstrip(".").lower()
     if host in ("localhost","localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
         raise HTTPException(422,"نشانی داخلی یا محلی مجاز نیست.")
     try:
-        infos=socket.getaddrinfo(host,u.port or (443 if u.scheme=="https" else 80),type=socket.SOCK_STREAM)
-        if not infos: raise ValueError()
+        port=u.port or (443 if u.scheme=="https" else 80)
+        infos=socket.getaddrinfo(host,port,type=socket.SOCK_STREAM)
+        if not infos:
+            raise ValueError()
+        addresses=[]
         for info in infos:
             ip=ipaddress.ip_address(info[4][0].split("%")[0])
-            if not ip.is_global: raise HTTPException(422,"نشانی‌های خصوصی، محلی یا رزروشده قابل دریافت نیستند.")
-    except HTTPException: raise
-    except Exception: raise HTTPException(422,"میزبان نشانی قابل بررسی نیست.")
-    return u
+            if not ip.is_global:
+                raise HTTPException(422,"نشانی‌های خصوصی، محلی یا رزروشده قابل دریافت نیستند.")
+            if str(ip) not in addresses:
+                addresses.append(str(ip))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422,"میزبان نشانی قابل بررسی نیست.")
+    return u,addresses
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that never performs a second DNS lookup for its peer."""
+    def __init__(self, host, port, pinned_ip, **kwargs):
+        super().__init__(host, port, **kwargs)
+        self._pinned_ip=pinned_ip
+
+    def connect(self):
+        self.sock=socket.create_connection((self._pinned_ip,self.port),self.timeout,self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned to a validated IP while retaining hostname TLS verification."""
+    def __init__(self, host, port, pinned_ip, **kwargs):
+        super().__init__(host, port, **kwargs)
+        self._pinned_ip=pinned_ip
+
+    def connect(self):
+        raw=socket.create_connection((self._pinned_ip,self.port),self.timeout,self.source_address)
+        context=self._context or ssl.create_default_context()
+        self.sock=context.wrap_socket(raw,server_hostname=self.host)
+
 
 def _fetch_public_page(raw):
     current=raw
     for _ in range(4):
-        u=_validate_public_url(current)
-        req=urllib.request.Request(current,headers={"User-Agent":USER_AGENT,"Accept":"text/html,application/xhtml+xml;q=0.9"})
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),urllib.request.HTTPHandler(),urllib.request.HTTPSHandler())
+        u,addresses=_validate_public_url(current)
+        host=u.hostname
+        port=u.port or (443 if u.scheme=="https" else 80)
+        connection_type=_PinnedHTTPSConnection if u.scheme=="https" else _PinnedHTTPConnection
+        kwargs={"timeout":7}
+        if u.scheme=="https":
+            kwargs["context"]=ssl.create_default_context()
+        connection=connection_type(host,port,addresses[0],**kwargs)
+        target=urllib.parse.urlunsplit(("", "", u.path or "/", u.query, ""))
         try:
-            with opener.open(req,timeout=7) as response:
-                final=response.geturl()
-                if final!=current:
-                    _validate_public_url(final)
-                ctype=response.headers.get("Content-Type","").lower()
-                if "text/html" not in ctype and "application/xhtml+xml" not in ctype:
-                    raise HTTPException(415,"این منبع صفحه وب متنی نیست؛ توضیحات یا متن عمومی آن را وارد کنید.")
-                data=response.read(MAX_SOURCE_BYTES+1)
-                if len(data)>MAX_SOURCE_BYTES: raise HTTPException(413,"حجم صفحه بیش از حد مجاز است.")
-                charset=response.headers.get_content_charset() or "utf-8"
-                return final,data.decode(charset,errors="replace")
-        except HTTPException: raise
-        except urllib.error.HTTPError as e:
-            if e.code in (301,302,303,307,308) and e.headers.get("Location"):
-                current=urllib.parse.urljoin(current,e.headers["Location"]); continue
-            raise HTTPException(422,f"دریافت صفحه ناموفق بود (HTTP {e.code}).")
+            connection.request("GET",target,headers={
+                "Host":host if port in (80,443) else f"{host}:{port}",
+                "User-Agent":USER_AGENT,
+                "Accept":"text/html,application/xhtml+xml;q=0.9",
+                "Connection":"close",
+            })
+            response=connection.getresponse()
+            if response.status in (301,302,303,307,308) and response.getheader("Location"):
+                location=urllib.parse.urljoin(current,response.getheader("Location"))
+                response.read(1024)
+                connection.close()
+                current=location
+                continue
+            if response.status<200 or response.status>=300:
+                raise HTTPException(422,f"دریافت صفحه ناموفق بود (HTTP {response.status}).")
+            ctype=response.getheader("Content-Type","").lower()
+            if "text/html" not in ctype and "application/xhtml+xml" not in ctype:
+                raise HTTPException(415,"این منبع صفحه وب متنی نیست؛ توضیحات یا متن عمومی آن را وارد کنید.")
+            data=response.read(MAX_SOURCE_BYTES+1)
+            if len(data)>MAX_SOURCE_BYTES:
+                raise HTTPException(413,"حجم صفحه بیش از حد مجاز است.")
+            charset=response.headers.get_content_charset() or "utf-8"
+            return current,data.decode(charset,errors="replace")
+        except HTTPException:
+            raise
         except Exception:
             raise HTTPException(422,"دریافت صفحه ناموفق بود؛ نشانی عمومی، دسترسی و اتصال سرور را بررسی کنید.")
+        finally:
+            connection.close()
     raise HTTPException(422,"تعداد تغییرمسیرهای صفحه بیش از حد مجاز است.")
 
 def _clean(s):
